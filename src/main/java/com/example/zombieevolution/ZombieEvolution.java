@@ -15,9 +15,6 @@ import net.minecraft.world.level.GameRules;
 import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.sounds.SoundEvent;
-import net.minecraft.core.particles.BlockParticleOption;
-import net.minecraft.core.particles.ParticleTypes;
-import net.minecraft.world.level.block.Blocks;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.entity.MobSpawnType;
@@ -62,7 +59,6 @@ public class ZombieEvolution {
         new ZombieStages();
         new ZombiePetalSpread(modBus);
         ZombieDeath.register(modBus);
-        NeoForge.EVENT_BUS.addListener(this::onSplit);
         NeoForge.EVENT_BUS.addListener(this::onSunburn);
         NeoForge.EVENT_BUS.addListener(this::onHordeTick);
         NeoForge.EVENT_BUS.addListener(this::onGroan);
@@ -70,7 +66,6 @@ public class ZombieEvolution {
         NeoForge.EVENT_BUS.addListener(this::onDeathSound);
         NeoForge.EVENT_BUS.addListener(this::onSpawn);
         NeoForge.EVENT_BUS.addListener(this::onHit);
-        NeoForge.EVENT_BUS.addListener(this::onDeath);
         NeoForge.EVENT_BUS.addListener(this::onServerTick);
     }
 
@@ -106,17 +101,6 @@ public class ZombieEvolution {
         }
         // Day 100: regenerate
         if (stage >= 10) zombie.heal(2.0F);
-    }
-
-    // Only zombies spawn by themselves in the Overworld
-    private void onSplit(LivingDeathEvent event) {
-        if (event.getEntity() instanceof Zombie zombie && !zombie.isBaby() && !ZombieBoss.isBoss(zombie)
-                && zombie.level() instanceof ServerLevel level) {
-            double x = zombie.getX(), y = zombie.getY() + 1.0, z = zombie.getZ();
-            level.sendParticles(new BlockParticleOption(ParticleTypes.BLOCK,
-                    Blocks.REDSTONE_BLOCK.defaultBlockState()), x, y, z, 80, 0.3, 0.3, 0.3, 0.15);
-            level.playSound(null, x, y, z, SoundEvents.SLIME_BLOCK_BREAK, SoundSource.HOSTILE, 2.0F, 0.6F);
-        }
     }
 
     private void onSpawn(FinalizeSpawnEvent event) {
@@ -253,15 +237,6 @@ public class ZombieEvolution {
             int stage = applied.getOrDefault(zombie, 0);
             if (stage >= 2) event.getEntity().addEffect(new MobEffectInstance(MobEffects.HUNGER, 200));
             if (stage >= 5) event.getEntity().addEffect(new MobEffectInstance(MobEffects.POISON, 100));
-        }
-    }
-
-    // Day 90: burst on death (hurts, but does not break blocks)
-    private void onDeath(LivingDeathEvent event) {
-        if (event.getEntity() instanceof Zombie zombie && !zombie.level().isClientSide()
-                && applied.getOrDefault(zombie, 0) >= 9) {
-            zombie.level().explode(zombie, zombie.getX(), zombie.getY(), zombie.getZ(),
-                    1.5F, Level.ExplosionInteraction.NONE);
         }
     }
 

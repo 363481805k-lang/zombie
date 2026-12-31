@@ -36,6 +36,13 @@ public class ZombieBossAttacks {
     // Kinds of vine attack
     static final int SNARE = 0, WALL = 1, HANDS = 2, TENDRIL = 3, SUMMON = 4;
     static final int POSE = 5; // a body animation for one of the ZombieBossMoves
+    static final int THORNS = 6; // thorns to draw; see ZombieThorns
+    static final int GRAB = 7; // lifted and slammed; see ZombieBossMoves
+    static final int SWIPE = 8, CANNON = 9, HEART = 10;
+    // The sweep: hauled to the middle, the arm reaches out, then one full turn
+    static final int SWIPE_HAUL = 20, SWIPE_START = 40, SWIPE_TIME = 50;
+    static final int GUN_END = 80;
+    static final int LIFT = 20, HANG = 10, SLAM = 6, HEIGHT = 8;
     // Stages of one attack
     static final int WARN = 0, DRAG = 1, HOLD = 2, RELEASE = 3;
 
@@ -99,8 +106,9 @@ public class ZombieBossAttacks {
 
     static void register(IEventBus modBus) {
         ZombieExtras.register();
+        ZombieBossHearts.register();
         modBus.addListener((RegisterPayloadHandlersEvent event) -> {
-            var registrar = event.registrar("3");
+            var registrar = event.registrar("7");
             registrar.playToClient(Vine.TYPE, Vine.CODEC,
                     (payload, context) -> ZombieVineRenderer.receive(payload));
             registrar.playToServer(Struggle.TYPE, Struggle.CODEC, (payload, context) -> {
@@ -112,10 +120,92 @@ public class ZombieBossAttacks {
         });
         NeoForge.EVENT_BUS.addListener(ZombieBossAttacks::bossTick);
         NeoForge.EVENT_BUS.addListener(ZombieBossAttacks::serverTick);
+        NeoForge.EVENT_BUS.addListener(ZombieBossAttacks::clawed);
         NeoForge.EVENT_BUS.addListener((net.neoforged.neoforge.event.server.ServerStoppedEvent event) -> {
             lashes.clear();
             ZombieBossMoves.clear();
             rising.clear();
+        });
+    }
+
+    // Thorns bursting out of the ground: height under 10 blocks, times in ticks
+    static void spikes(Zombie boss, Vec3 at, float height, int delay, int life) {
+        thornPacket(boss, 0, delay * 100000 + life * 100 + Math.round(height * 10), at);
+    }
+
+    static void ring(Zombie boss, Vec3 middle, int radius, float height) {
+        thornPacket(boss, 1, radius * 100 + Math.round(height * 10), middle);
+    }
+
+    static void dart(Zombie boss, Vec3 from, ServerPlayer target, int shot) {
+        thornPacket(boss, 2 + shot, target.getId(), from);
+    }
+
+    private static void thornPacket(Zombie boss, int style, int data, Vec3 at) {
+        PacketDistributor.sendToPlayersTrackingEntity(boss,
+                new Vine(boss.getId(), data, THORNS * 10 + style, at.x, at.y, at.z));
+    }
+
+    // Where each thorn patch comes up: scattered over the arena floor, the same on server and client
+    static Vec3 floorSpot(Vec3 middle, int i) {
+        double a = i * 2.39996, r = 4 + i * 7 % 14;
+        return middle.add(Math.cos(a) * r, 0, Math.sin(a) * r);
+    }
+
+    // More of the floor turns to thorns the more he is hurt. Stepping in them stings; jump over them
+    private static void floorThorns(ServerLevel level, Zombie boss) {
+        BlockPos arena = level == level.getServer().overworld() ? ZombieBoss.arenaCenter(level) : null;
+        int count = Math.min(48, (int) ((1 - ZombiePhase.health(boss)) * 55));
+        if (arena == null || count <= 0) return;
+        Vec3 middle = Vec3.atBottomCenterOf(arena);
+        thornPacket(boss, 5, count, middle);
+        for (ServerPlayer player : level.players()) {
+            if (!fair(player)) continue;
+            for (int i = 0; i < count; i++) {
+                Vec3 spot = floorSpot(middle, i);
+                if (Math.hypot(player.getX() - spot.x, player.getZ() - spot.z) < 0.8
+                        && Math.abs(player.getY() - spot.y) < 0.6) {
+                    player.hurt(level.damageSources().sweetBerryBush(), 2);
+                    break;
+                }
+            }
+        }
+    }
+
+    // His ordinary swipe tears thorns up under you too
+    private static void clawed(net.neoforged.neoforge.event.entity.living.LivingDamageEvent.Post event) {
+        if (event.getEntity() instanceof ServerPlayer player && event.getSource().getEntity() instanceof Zombie boss
+                && ZombieBoss.isBoss(boss) && event.getSource().is(net.minecraft.world.damagesource.DamageTypes.MOB_ATTACK)) {
+            spikes(boss, player.position(), 1.8F, 0, 12);
+        }
+    }
+
+    // How far round the arm has gone, in radians
+    static double swept(double since) {
+        return Math.PI * 2 * Math.max(0, Math.min(1, since / SWIPE_TIME));
+    }
+
+    static Vec3 muzzle(Vec3 boss, Vec3 ahead) {
+        return boss.add(ahead.scale(2.2)).add(0, 5.6, 0);
+    }
+
+    // How high the grabbing vine holds you, so many ticks after it takes hold
+    static double grabHeight(int age) {
+        if (age < LIFT) {
+            double t = age / (double) LIFT;
+            return HEIGHT * t * (2 - t);
+        }
+        if (age < LIFT + HANG) return HEIGHT;
+        return HEIGHT * Math.max(0, 1 - (age - LIFT - HANG) / (double) SLAM);
+    }
+
+    // Drops any other vine on this player
+    static void free(ServerPlayer player) {
+        lashes.removeIf(lash -> {
+            if (lash.player != player) return false;
+            lash.stage = RELEASE;
+            send(lash);
+            return true;
         });
     }
 
@@ -136,6 +226,8 @@ public class ZombieBossAttacks {
         if (!(event.getEntity() instanceof Zombie zombie) || !(zombie.level() instanceof ServerLevel level)) return;
         // A minion that was still digging when the game closed pops straight up
         if (zombie.getPersistentData().contains(RISING) && !rising.contains(zombie)) surface(zombie);
+        if (ZombieBoss.isBoss(zombie) && zombie.isAlive() && zombie.tickCount % 10 == 0
+                && !zombie.getPersistentData().contains(ZombieDeath.DYING)) floorThorns(level, zombie);
         // NoAi means the cutscene is still playing
         if (!ZombieBoss.isBoss(zombie) || !zombie.isAlive() || zombie.isNoAi()) return;
 
@@ -419,7 +511,7 @@ public class ZombieBossAttacks {
         sound(level, aim, SoundEvents.EVOKER_FANGS_ATTACK, 2.0F, 0.6F);
         level.sendParticles(new BlockParticleOption(ParticleTypes.BLOCK, Blocks.ROOTED_DIRT.defaultBlockState()),
                 aim.x, aim.y + 0.2, aim.z, 200, 1.5, 0.8, 1.5, 0.3);
-        level.sendParticles(ParticleTypes.EXPLOSION, aim.x, aim.y + 1, aim.z, 4, 1.2, 0.5, 1.2, 0);
+        spikes(lash.boss, aim, lash.kind == TENDRIL ? 3.8F : 2.8F, 0, 16);
         double dx = player.getX() - aim.x, dz = player.getZ() - aim.z;
         if (lash.kind != TENDRIL && (dx * dx + dz * dz > 2.4 * 2.4 || Math.abs(player.getY() - aim.y) > 2.5)) return false; // dodged
 

@@ -42,6 +42,8 @@ class ZombieDeathClient {
         }
         ZombieCutsceneClient.stopMusic();
         ZombieCutsceneClient.resetCamera();
+        ZombieThorns.clear();
+        ZombieArms.clear();
         scene = payload;
         time = 0;
         mc.setScreen(null);
@@ -96,6 +98,15 @@ class ZombieDeathClient {
         float age = time + partial;
         Vec3 at = boss.getPosition(partial);
         double floor = scene.floor();
+
+        if (age < ZombieDeath.HAUL) { // the ropes that drag him to the middle
+            for (int i = 0; i < 4; i++) {
+                double a = i * Math.PI / 2;
+                Vec3 root = new Vec3(scene.x() + Math.cos(a) * 1.5, floor, scene.z() + Math.sin(a) * 1.5);
+                ZombieVineRenderer.rope(pose, out, mc, root, at.add(0, 1.5 + i * 0.7, 0), Math.min(1, age / 6),
+                        0.5, 0.15, age + i * 3, 1.6F);
+            }
+        }
 
         // his four back tendrils rear up, swing round and stab him one after another
         for (int i = 0; i < 4; i++) {

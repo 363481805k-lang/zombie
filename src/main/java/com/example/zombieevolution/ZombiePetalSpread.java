@@ -148,7 +148,8 @@ public class ZombiePetalSpread {
         BlockState state = level.getBlockState(pos);
         // Keeps air, chests and other containers, bedrock, portal frames and blocks already changed
         if (state.isAir() || state.hasBlockEntity() || state.getDestroySpeed(level, pos) < 0
-                || state.is(ZombieBlocks.PETAL_BLOCK.get())) return;
+                || state.is(ZombieBlocks.PETAL_BLOCK.get())
+                || ZombiePlaced.is(level, pos)) return;
 
         BlockState petals;
         if (state.getBlock() instanceof VineBlock) {
@@ -201,6 +202,7 @@ public class ZombiePetalSpread {
     // Only fills air and small plants, and remembers what was there
     private static boolean grow(ServerLevel level, LevelChunk chunk, BlockPos pos, BlockState state) {
         BlockState before = level.getBlockState(pos);
+        if (ZombiePlaced.is(level, pos)) return false;
         if (!before.isAir() && !before.is(ZombieBlocks.LITTER.get()) && !before.is(ZombieBlocks.BLOOM.get())) return false;
         chunk.getData(ORIGINALS).add(pos, before);
         chunk.setUnsaved(true);

@@ -14,6 +14,7 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.sounds.SoundEvent;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.sounds.SoundSource;
+import net.minecraft.util.Mth;
 import net.minecraft.tags.DamageTypeTags;
 import net.minecraft.world.entity.ExperienceOrb;
 import net.minecraft.world.entity.monster.Zombie;
@@ -32,6 +33,7 @@ import net.neoforged.neoforge.network.event.RegisterPayloadHandlersEvent;
 class ZombieDeath {
     static final int DRAG = 140, UNDER = 240, END = 270;
     static final double DEPTH = 9;
+    static final int HAUL = 30; // ticks spent being dragged to the middle of the arena
     private static final int[] HITS = {45, 65, 85, 108};
     static final String DYING = "bloomDying";
 
@@ -67,8 +69,13 @@ class ZombieDeath {
                 || event.getSource().is(DamageTypeTags.BYPASSES_INVULNERABILITY)) return; // /kill is instant
         event.setCanceled(true);
         BlockPos arena = level == level.getServer().overworld() ? ZombieBoss.arenaCenter(level) : null;
-        double floor = arena != null && arena.getCenter().distanceTo(boss.position()) < 40
-                ? arena.getY() : boss.getY();
+        boolean inArena = arena != null && arena.getCenter().distanceTo(boss.position()) < 64;
+        double floor = inArena ? arena.getY() : boss.getY();
+        double x = inArena ? arena.getX() + 0.5 : boss.getX(), z = inArena ? arena.getZ() + 0.5 : boss.getZ();
+        boss.getPersistentData().putDouble("bloomFromX", boss.getX());
+        boss.getPersistentData().putDouble("bloomFromZ", boss.getZ());
+        boss.getPersistentData().putDouble("bloomToX", x);
+        boss.getPersistentData().putDouble("bloomToZ", z);
         boss.setHealth(1);
         boss.clearFire();
         boss.setNoAi(true);
@@ -81,7 +88,7 @@ class ZombieDeath {
         ZombieBossHearts.remove(level, boss);
         for (ServerPlayer player : level.players()) {
             if (player.distanceTo(boss) < 64) {
-                PacketDistributor.sendToPlayer(player, new Start(boss.getId(), boss.getX(), floor, boss.getZ()));
+                PacketDistributor.sendToPlayer(player, new Start(boss.getId(), x, floor, z));
             }
         }
         sound(level, boss.position(), SoundEvents.WARDEN_DEATH, 4.0F, 0.6F);
@@ -95,6 +102,15 @@ class ZombieDeath {
         double floor = boss.getPersistentData().getDouble("bloomDeathFloor");
         Vec3 ground = new Vec3(boss.getX(), floor, boss.getZ());
         var dirt = new BlockParticleOption(ParticleTypes.BLOCK, Blocks.ROOTED_DIRT.defaultBlockState());
+
+        if (time <= HAUL) { // roots wrench him over to the middle
+            var data = boss.getPersistentData();
+            double t = time / (double) HAUL, smooth = t * t * (3 - 2 * t);
+            boss.setPos(Mth.lerp(smooth, data.getDouble("bloomFromX"), data.getDouble("bloomToX")),
+                    floor + Math.sin(t * Math.PI) * 2.5,
+                    Mth.lerp(smooth, data.getDouble("bloomFromZ"), data.getDouble("bloomToZ")));
+            level.sendParticles(dirt, boss.getX(), floor + 0.2, boss.getZ(), 12, 0.8, 0.2, 0.8, 0.2);
+        }
 
         for (int hit : HITS) {
             if (time != hit) continue;

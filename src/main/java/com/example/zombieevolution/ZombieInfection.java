@@ -21,7 +21,11 @@ import net.neoforged.neoforge.event.tick.ServerTickEvent;
 
 // The land rots further every stage. Light holds it back; fire and water bottles clear it
 final class ZombieInfection {
+    private static final String HOP = "fireHop"; // how many zombies the flames have jumped through
+    private static final int LAST_HOP = 3;
+
     static void register() {
+        ZombiePlaced.register();
         NeoForge.EVENT_BUS.addListener(ZombieInfection::tick);
         NeoForge.EVENT_BUS.addListener(ZombieInfection::splash);
         NeoForge.EVENT_BUS.addListener(net.neoforged.bus.api.EventPriority.HIGH, ZombieInfection::kindle);
@@ -49,6 +53,7 @@ final class ZombieInfection {
                 BlockPos pos = new BlockPos(x, level.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, x, z) - 1, z);
                 BlockState ground = level.getBlockState(pos);
                 if (!(ground.is(BlockTags.DIRT) || ground.is(BlockTags.SAND)) || ground.is(ZombieBlocks.ROT_MOSS.get())) continue;
+                if (ZombiePlaced.is(level, pos)) continue; // player builds stay clean
                 if (level.getBrightness(LightLayer.BLOCK, pos.above()) >= 10) continue; // light keeps it out
                 boolean touching = BlockPos.betweenClosedStream(pos.offset(-1, -1, -1), pos.offset(1, 1, 1))
                         .anyMatch(p -> level.getBlockState(p).is(ZombieBlocks.ROT_MOSS.get()));
@@ -71,15 +76,20 @@ final class ZombieInfection {
         boolean inFire = level.getBlockStatesIfLoaded(zombie.getBoundingBox()).anyMatch(s -> s.is(BlockTags.FIRE));
         if (inFire || zombie.isInLava() || zombie.isOnFire() && zombie.getLastHurtByMob() instanceof Player) {
             data.putBoolean("realFire", true);
+            // touching flames is full strength again; fire caught from another zombie stays weak
+            if (inFire || zombie.isInLava()) data.putInt(HOP, 0);
             if (inFire) zombie.igniteForSeconds(12);
         } else if (!zombie.isOnFire()) {
             data.remove("realFire");
+            data.remove(HOP);
         }
-        if (data.getBoolean("realFire") && zombie.isOnFire() && zombie.tickCount % 10 == 0) {
+        if (data.getBoolean("realFire") && zombie.isOnFire() && zombie.tickCount % 10 == 0 && data.getInt(HOP) < LAST_HOP) {
+            int hop = data.getInt(HOP) + 1;
             for (Zombie other : level.getEntitiesOfClass(Zombie.class, zombie.getBoundingBox().inflate(1.5))) {
                 if (other == zombie || other.isOnFire() || ZombieBoss.isBoss(other)) continue;
                 other.getPersistentData().putBoolean("realFire", true);
-                other.igniteForSeconds(8);
+                other.getPersistentData().putInt(HOP, hop);
+                other.igniteForSeconds(8 - 2 * hop); // 6, 4, then 2 seconds
             }
         }
     }
@@ -87,7 +97,8 @@ final class ZombieInfection {
     private static void scorch(net.neoforged.neoforge.event.entity.living.LivingIncomingDamageEvent event) {
         if (event.getEntity() instanceof Zombie zombie && !ZombieBoss.isBoss(zombie)
                 && event.getSource().is(net.minecraft.tags.DamageTypeTags.IS_FIRE)) {
-            event.setAmount(event.getAmount() * 6);
+            // 2x from the source, then 1.5x, 1x and 0.5x with each jump
+            event.setAmount(event.getAmount() * (2 - 0.5F * zombie.getPersistentData().getInt(HOP)));
         }
     }
 

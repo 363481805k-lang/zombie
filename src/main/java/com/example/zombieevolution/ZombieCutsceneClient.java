@@ -4,6 +4,7 @@ import net.minecraft.client.CameraType;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.particles.ParticleTypes;
+import net.minecraft.network.protocol.game.ServerboundMovePlayerPacket;
 import net.minecraft.client.resources.sounds.SimpleSoundInstance;
 import net.minecraft.client.resources.sounds.SoundInstance;
 import net.minecraft.resources.ResourceLocation;
@@ -19,7 +20,6 @@ import net.neoforged.neoforge.client.event.ClientTickEvent;
 import net.neoforged.neoforge.client.event.MovementInputUpdateEvent;
 import net.neoforged.neoforge.client.event.RenderNameTagEvent;
 import net.neoforged.neoforge.common.util.TriState;
-import net.neoforged.neoforge.client.event.ViewportEvent;
 import net.neoforged.neoforge.common.NeoForge;
 
 // Client side of the cutscene: walking, camera and HUD
@@ -75,7 +75,6 @@ public class ZombieCutsceneClient {
         NeoForge.EVENT_BUS.addListener(ZombieCutsceneClient::musicTick);
         NeoForge.EVENT_BUS.addListener(ZombieCutsceneClient::tick);
         NeoForge.EVENT_BUS.addListener(ZombieCutsceneClient::input);
-        NeoForge.EVENT_BUS.addListener(ZombieCutsceneClient::angles);
         NeoForge.EVENT_BUS.addListener(ZombieCutsceneClient::names);
         NeoForge.EVENT_BUS.addListener((ClientPlayerNetworkEvent.LoggingOut event) -> {
             stop();
@@ -150,18 +149,26 @@ public class ZombieCutsceneClient {
         mc.options.hideGui = true;
         mc.options.setCameraType(CameraType.FIRST_PERSON);
         player.setSprinting(false);
+
+        Vec3 middle = Vec3.atBottomCenterOf(scene.center());
+        boolean walking = time < ZombieCutscene.OVERVIEW - 5;
         if (time < ZombieCutscene.OVERVIEW) {
             player.setYRot(90);
             player.setXRot(0);
-            return;
+            player.setYHeadRot(90);
         }
-        // Stand still while the camera is away
+        // The game ignores movement keys while we look through another camera, so walk and report it ourselves
         player.xxa = 0;
-        player.zza = 0;
+        player.zza = walking ? 0.6F : 0;
         player.setJumping(false);
+        if (mc.getCameraEntity() != player && time <= ZombieCutscene.OVERVIEW + 5) {
+            player.connection.send(new ServerboundMovePlayerPacket.PosRot(player.getX(), player.getY(), player.getZ(),
+                    player.getYRot(), player.getXRot(), player.onGround()));
+        }
 
-        Vec3 middle = Vec3.atBottomCenterOf(scene.center());
-        if (time < ZombieCutscene.WIDE) {
+        if (time < ZombieCutscene.OVERVIEW) {
+            walkIn(mc, middle);
+        } else if (time < ZombieCutscene.WIDE) {
             closeUp(mc);
         } else if (time < ZombieCutscene.DIG) { // high outside view, drifting slowly
             float t = (time - ZombieCutscene.WIDE) / (float) (ZombieCutscene.DIG - ZombieCutscene.WIDE);
@@ -189,11 +196,33 @@ public class ZombieCutsceneClient {
         if (mc.getCameraEntity() != camera) mc.setCameraEntity(camera);
     }
 
+    // Three tracking shots: boots on the stone, over the shoulders into the arena, then head on
+    private static void walkIn(Minecraft mc, Vec3 middle) {
+        var party = players(mc);
+        double lead = party.stream().mapToDouble(Entity::getX).min().orElse(mc.player.getX()); // they walk toward -x
+        double rear = party.stream().mapToDouble(Entity::getX).max().orElse(mc.player.getX());
+        double y = middle.y, z = middle.z; // the middle of the tunnel, so the camera stays out of the walls
+        int behind = 24, front = 52;
+        if (time < behind) {
+            aim(new Vec3(lead - 3, y + 0.4, z + 1.8), new Vec3(lead + 0.3, y + 0.8, z), time == 1);
+        } else if (time < front) { // rising to show what they are walking into
+            double t = (time - behind) / (double) (front - behind);
+            aim(new Vec3(rear + 3.5, y + 1.8 + 1.4 * t, z), new Vec3(lead - 12, y + 1.5, z), time == behind);
+        } else { // backing away in front of them
+            double t = (time - front) / (double) (ZombieCutscene.OVERVIEW - front);
+            aim(new Vec3(lead - 3 - 2.5 * t, y + 1.2 + t, z + 1.2), new Vec3(lead + 0.5, y + 1.3, z), time == front);
+        }
+    }
+
+    private static java.util.List<Entity> players(Minecraft mc) {
+        java.util.List<Entity> found = scene.players().stream()
+                .map(id -> mc.level.getEntity(id)).filter(java.util.Objects::nonNull).toList();
+        return found.isEmpty() ? java.util.List.of(mc.player) : found;
+    }
+
     // A shot from the front of each player. Big groups share, so there are at most five shots
     private static void closeUp(Minecraft mc) {
-        java.util.List<Entity> players = scene.players().stream()
-                .map(id -> mc.level.getEntity(id)).filter(java.util.Objects::nonNull).toList();
-        if (players.isEmpty()) players = java.util.List.of(mc.player);
+        var players = players(mc);
         int count = players.size(), shots = Math.min(count, 5);
         int length = ZombieCutscene.WIDE - ZombieCutscene.OVERVIEW;
         int passed = time - ZombieCutscene.OVERVIEW;
@@ -257,12 +286,5 @@ public class ZombieCutsceneClient {
         input.leftImpulse = 0;
         input.up = walk;
         input.down = input.left = input.right = input.jumping = input.shiftKeyDown = false;
-    }
-
-    // Lock the view so the mouse cannot look away during the walk
-    private static void angles(ViewportEvent.ComputeCameraAngles event) {
-        if (scene == null || time >= ZombieCutscene.OVERVIEW) return;
-        event.setYaw(90);
-        event.setPitch(0);
     }
 }

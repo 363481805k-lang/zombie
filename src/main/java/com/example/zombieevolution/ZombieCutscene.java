@@ -25,8 +25,8 @@ import net.neoforged.neoforge.network.event.RegisterPayloadHandlersEvent;
 
 // Server side of the Titan's entrance. All times are in ticks (20 = 1 second)
 public class ZombieCutscene {
-    static final int OVERVIEW = 60;  // first-person walk before this
-    static final int WIDE = 110;     // player close-ups before this
+    static final int OVERVIEW = 80;  // walking in before this
+    static final int WIDE = 120;     // player close-ups before this
     static final int DIG = 150;      // outside view before this
     static final int RISEN = 260;    // Titan is fully out
     static final int END = 285;      // control returns

@@ -48,7 +48,11 @@ public class ZombieVineRenderer {
         NeoForge.EVENT_BUS.addListener(ZombieVineRenderer::input);
         NeoForge.EVENT_BUS.addListener(ZombieVineRenderer::render);
         NeoForge.EVENT_BUS.addListener(ZombieBossAnimation::camera);
-        NeoForge.EVENT_BUS.addListener((ClientPlayerNetworkEvent.LoggingOut event) -> lashes.clear());
+        NeoForge.EVENT_BUS.addListener((ClientPlayerNetworkEvent.LoggingOut event) -> {
+            lashes.clear();
+            ZombieThorns.clear();
+            ZombieArms.clear();
+        });
     }
 
     static void receive(ZombieBossAttacks.Vine vine) {
@@ -62,6 +66,22 @@ public class ZombieVineRenderer {
             ZombieBossAnimation.play(vine.boss(), (int) vine.x(), (int) vine.y());
             return;
         }
+        if (vine.kind() == ZombieBossAttacks.SWIPE || vine.kind() == ZombieBossAttacks.CANNON
+                || vine.kind() == ZombieBossAttacks.HEART) {
+            ZombieArms.receive(vine);
+            return;
+        }
+        if (vine.kind() == ZombieBossAttacks.THORNS) {
+            ZombieThorns.receive(vine);
+            return;
+        }
+        if (vine.kind() == ZombieBossAttacks.HANDS) {
+            if (vine.stage() == ZombieBossAttacks.DRAG) {
+                ZombieThorns.patch(vine.player(), new Vec3(vine.x(), vine.y(), vine.z()));
+            } else if (vine.stage() == ZombieBossAttacks.RELEASE) {
+                ZombieThorns.release(vine.player());
+            }
+        }
         boolean mine = mc.player != null && mc.player.getId() == vine.player();
         if (vine.stage() == ZombieBossAttacks.RELEASE) {
             Lash old = lashes.get(vine.player());
@@ -73,7 +93,9 @@ public class ZombieVineRenderer {
             }
             return;
         }
-        if (vine.stage() == ZombieBossAttacks.WARN) {
+        if (vine.kind() == ZombieBossAttacks.GRAB) {
+            // nothing else to start: the pose was sent separately
+        } else if (vine.stage() == ZombieBossAttacks.WARN) {
             int normal = vine.kind() == ZombieBossAttacks.TENDRIL ? 20 : 24;
             if (mc.level.getEntity(vine.boss()) instanceof LivingEntity boss) {
                 ZombieBossAnimation.play(vine.boss(), vine.kind(), ZombiePhase.windup(boss, normal));
@@ -101,6 +123,8 @@ public class ZombieVineRenderer {
         Minecraft mc = Minecraft.getInstance();
         if (mc.isPaused()) return;
         ZombieBossAnimation.tickShake();
+        ZombieThorns.tick(mc);
+        ZombieArms.tick();
         // The age limit is a backup: the server releases them
         lashes.values().removeIf(lash -> ++lash.age > 130 || lash.fading > 0 && --lash.fading == 0);
         LocalPlayer player = mc.player;
@@ -109,6 +133,15 @@ public class ZombieVineRenderer {
         if (lash == null || lash.vine.stage() == ZombieBossAttacks.WARN) return;
 
         Vec3 motion = player.getDeltaMovement();
+        if (lash.vine.kind() == ZombieBossAttacks.GRAB) {
+            if (lash.age == ZombieBossAttacks.LIFT + ZombieBossAttacks.HANG + ZombieBossAttacks.SLAM) {
+                ZombieBossAnimation.shake(3.0F);
+            }
+            player.setDeltaMovement((lash.spot.x - player.getX()) * 0.5,
+                    lash.spot.y + ZombieBossAttacks.grabHeight(lash.age) - player.getY(),
+                    (lash.spot.z - player.getZ()) * 0.5);
+            return;
+        }
         if (lash.vine.stage() == ZombieBossAttacks.DRAG) { // hauled towards the wall or the thorns
             int length = lash.vine.kind() == ZombieBossAttacks.WALL
                     ? ZombieBossAttacks.DRAG_TICKS : ZombieBossAttacks.HANDS_DRAG;
@@ -136,7 +169,7 @@ public class ZombieVineRenderer {
     private static void render(RenderLevelStageEvent event) {
         Vec3 entrance = ZombieCutsceneClient.riseSpot();
         if (event.getStage() != RenderLevelStageEvent.Stage.AFTER_ENTITIES
-                || lashes.isEmpty() && entrance == null && !ZombieDeathClient.running()) return;
+                || lashes.isEmpty() && ZombieThorns.isEmpty() && ZombieArms.isEmpty() && entrance == null && !ZombieDeathClient.running()) return;
         Minecraft mc = Minecraft.getInstance();
         if (mc.level == null) return;
         float partial = event.getPartialTick().getGameTimeDeltaPartialTick(false);
@@ -186,12 +219,15 @@ public class ZombieVineRenderer {
                     hand(pose, out, mc, lash.spot.add(-0.7, 0, 0), lash.spot.add(0, 0.6, 0), warned, age);
                     hand(pose, out, mc, lash.spot.add(0.7, 0, 0), lash.spot.add(0, 0.6, 0), warned, age + 7);
                 } else {
-                    thornPatch(pose, out, mc, lash.spot, age);
                     // the hands ride along the ground, holding your legs
                     hand(pose, out, mc, feet.add(-0.8, -0.2, 0.3), feet.add(0, 0.5, 0), 1, age);
                     hand(pose, out, mc, feet.add(0.8, -0.2, -0.3), feet.add(0, 0.8, 0), 1, age + 7);
                     rope(pose, out, mc, lash.spot, feet.add(0, 0.2, 0), 1, 0.2, 0, age, 0.9F);
                 }
+            } else if (kind == ZombieBossAttacks.GRAB) {
+                boolean held = stage == ZombieBossAttacks.HOLD;
+                rope(pose, out, mc, chest, middle, held ? 1 : Mth.clamp(age / 15, 0, 1), 1.5, held ? 0.1 : 0.6, age, 2.2F);
+                if (held) coils(pose, out, mc, feet, age);
             } else { // the four back tendrils rear up, then stab
                 float yaw = boss.yBodyRot * Mth.DEG_TO_RAD;
                 Vec3 behind = new Vec3(Mth.sin(yaw), 0, -Mth.cos(yaw)), side = new Vec3(Mth.cos(yaw), 0, Mth.sin(yaw));
@@ -204,8 +240,14 @@ public class ZombieVineRenderer {
                 }
             }
         }
-        pose.popPose();
+        ZombieArms.render(pose, out, mc, partial);
+        ZombieThorns.render(pose, out, mc, partial, false);
         buffers.endBatch(type);
+        RenderType pale = RenderType.entityCutoutNoCull(ResourceLocation.fromNamespaceAndPath(
+                ZombieEvolution.MODID, "textures/boss/tooth.png"));
+        ZombieThorns.render(pose, buffers.getBuffer(pale), mc, partial, true);
+        buffers.endBatch(pale);
+        pose.popPose();
     }
 
     private static void eruption(PoseStack pose, VertexConsumer out, Minecraft mc, Vec3 middle, float time) {
@@ -251,17 +293,6 @@ public class ZombieVineRenderer {
         }
     }
 
-    private static void thornPatch(PoseStack pose, VertexConsumer out, Minecraft mc, Vec3 middle, float age) {
-        for (int i = 0; i < ZombieGraphics.pick(16, 30, 52); i++) {
-            double a = i * 2.4, r = 0.3 + (i % 9) * 0.3;
-            Vec3 root = middle.add(Math.cos(a) * r, 0, Math.sin(a) * r);
-            Vec3 bend = root.add(Math.cos(a + 1.7) * 0.35, 0.5 + (i % 3) * 0.3, Math.sin(a + 1.7) * 0.35);
-            piece(pose, out, mc, root, bend, 1.1F);
-            piece(pose, out, mc, bend, bend.add(Math.cos(a) * 0.2, 0.45 + Math.sin(age * 0.2 + i) * 0.1,
-                    Math.sin(a) * 0.2), 0.45F);
-        }
-    }
-
     // Coils climbing round a body
     private static void coils(PoseStack pose, VertexConsumer out, Minecraft mc, Vec3 feet, float age) {
         Vec3 last = feet.add(0.55, 0, 0);
@@ -276,7 +307,7 @@ public class ZombieVineRenderer {
     }
 
     // One length of thorny vine stretched between two points
-    private static void piece(PoseStack pose, VertexConsumer out, Minecraft mc, Vec3 from, Vec3 to, float thick) {
+    static void piece(PoseStack pose, VertexConsumer out, Minecraft mc, Vec3 from, Vec3 to, float thick) {
         Vec3 d = to.subtract(from);
         double length = d.length();
         if (length < 0.001) return;
