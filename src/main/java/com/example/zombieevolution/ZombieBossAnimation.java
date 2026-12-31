@@ -12,7 +12,7 @@ import net.neoforged.neoforge.client.event.ViewportEvent;
 // The Titan's body animations: attacks, roars, leaping, climbing into the arena, and screen shake
 class ZombieBossAnimation {
     // Moves besides the four vine attacks (0-3)
-    static final int SUMMON = 4, CAUGHT = 5, ROAR = 6, MELEE = 7, COIL = 8, LAND = 9;
+    static final int SUMMON = 4, CAUGHT = 5, ROAR = 6, MELEE = 7, COIL = 8, LAND = 9, DEATH = 10;
 
     // A pose: torso lean, torso twist, head nod, right arm swing, right arm out, left arm swing,
     // left arm out, right forearm, left forearm, crouch, petals opening, tendril curl
@@ -122,6 +122,15 @@ class ZombieBossAnimation {
                     key(0, 0.6F, 0, -0.35F, 0.9F, 0.5F, 0.9F, -0.5F, -0.6F, -0.6F, 0.85F, 0.1F, 0.3F),
                     key(12, 0.6F, 0, -0.35F, 0.9F, 0.5F, 0.9F, -0.5F, -0.6F, -0.6F, 0.85F, 0.1F, 0.3F),
                     key(18)};
+            case DEATH -> new float[][] {still, // struck from all sides, then dragged down still reaching up
+                    key(20, -0.45F, 0, -0.6F, -0.5F, 1.3F, -0.5F, -1.3F, -0.4F, -0.4F, 0, 0.4F, -0.3F),
+                    key(46, 0.6F, 0.5F, 0.4F, -1.4F, 0.3F, 0.3F, -0.9F, -1.2F, -0.3F, 0.3F),
+                    key(66, -0.4F, -0.6F, -0.4F, 0.3F, 0.9F, -1.6F, -0.3F, -0.3F, -1.2F, 0.3F),
+                    key(86, 0.7F, 0.4F, 0.5F, -2.2F, 0.6F, -0.4F, -0.8F, -0.8F, -0.5F, 0.5F),
+                    key(112, 0.9F, 0, 0.6F, -0.6F, -0.3F, -0.6F, 0.3F, -1.3F, -1.3F, 0.8F, -0.3F, 0.5F),
+                    key(150, -0.3F, 0, -0.7F, -3.0F, 0.3F, -3.0F, -0.3F, -0.2F, -0.2F),
+                    key(260, -0.3F, 0.3F, -0.7F, -2.8F, 0.6F, -3.1F, -0.2F, -0.8F, -0.3F),
+                    key(280, -0.3F, 0, -0.7F, -2.9F, 0.4F, -2.9F, -0.4F, -0.5F, -0.5F)};
             default -> new float[][] {still, // landing
                     key(2, 0.8F, 0, 0.3F, -0.6F, 0.6F, -0.6F, -0.6F, -0.3F, -0.3F, 0.9F, 0.2F, 0.4F),
                     key(9, 0.7F, 0, 0.3F, -0.5F, 0.6F, -0.5F, -0.6F, -0.3F, -0.3F, 0.75F),

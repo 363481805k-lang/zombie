@@ -39,6 +39,7 @@ public class ZombieLooks {
         ZombieCutsceneClient.init();
         ZombieVineRenderer.init();
         ZombieGraphics.init();
+        ZombieDeathClient.init();
         modBus.addListener(this::addLayers);
         NeoForge.EVENT_BUS.addListener(this::distort);
         NeoForge.EVENT_BUS.addListener(this::bossBar);
@@ -60,12 +61,6 @@ public class ZombieLooks {
         AttributeModifier tag = armor.getModifier(
                 ResourceLocation.fromNamespaceAndPath(ZombieEvolution.MODID, "variant"));
         return tag == null ? 0 : (int) Math.round(tag.amount() * 1000);
-    }
-
-    // 0 = none, 1 = right arm hangs, 2 = left arm hangs
-    static int hanging(Zombie zombie) {
-        if (zombie.getType() != EntityType.ZOMBIE || zombie.isBaby() || stage(zombie) < 3) return 0;
-        return variant(zombie) % 3;
     }
 
     // Multiplies on top of the stage distortion
@@ -200,19 +195,25 @@ public class ZombieLooks {
             scale(part, 1, 1);
         }
 
-        // Set every time because all zombies share one model
-        int hang = zombie.deathTime > 0 ? 0 : hanging(zombie);
-        model.rightArm.visible = hang != 1;
-        model.leftArm.visible = hang != 2;
+        // Set every time because all zombies share one model. A living overgrown zombie's arms and
+        // left leg are drawn by Growths instead
+        boolean redrawn = zombie.getType() == EntityType.ZOMBIE && zombie.deathTime == 0 && !zombie.isBaby()
+                && ZombieGraphics.zombies() != ZombieGraphics.Detail.NORMAL;
+        model.rightArm.visible = !redrawn;
+        model.leftArm.visible = !redrawn;
+        model.leftLeg.visible = !redrawn;
+        boolean reskinned = zombie.getType() == EntityType.ZOMBIE && zombie.deathTime == 0
+                && ZombieGraphics.zombies() != ZombieGraphics.Detail.NORMAL;
+        model.head.visible = !reskinned;
+        model.body.visible = !reskinned;
+        model.rightLeg.visible = !reskinned;
 
         model.head.zRot = 0; // shared model, so reset each time
         if (ZombieGraphics.zombies() == ZombieGraphics.Detail.NORMAL) { // a plain zombie
             model.hat.zRot = 0;
-            model.rightArm.visible = true;
-            model.leftArm.visible = true;
             return;
         }
-        if (zombie.deathTime == 0 && stage(zombie) > 0) animate(event, model, zombie);
+        if (zombie.deathTime == 0) animate(event, model, zombie);
 
         if (zombie.deathTime > 0 && !zombie.isBaby()) {
             event.setCanceled(true); // replace the normal death with the split
@@ -251,7 +252,7 @@ public class ZombieLooks {
         pose.translate(0, 0.75F + 0.6F * fall - 0.7F * Mth.sin(fall * Mth.PI), 1.5F * fall); // flies back
         pose.mulPose(Axis.XP.rotationDegrees(-85 * fall));
         pose.translate(0, -0.75F, 0);
-        halfBody(pose, buffers, light, skin, upper, stage(zombie) > 0);
+        halfBody(pose, buffers, light, skin, upper, ZombieGraphics.zombies() != ZombieGraphics.Detail.NORMAL);
         guts(pose, buffers, light, model.body, 12, 1); // spine hanging out below
         pose.popPose();
 
@@ -260,7 +261,7 @@ public class ZombieLooks {
         pose.translate(0, 1.5F, -0.5F * fall); // legs kicked forward
         pose.mulPose(Axis.XP.rotationDegrees(70 * fall * fall));
         pose.translate(0, -1.5F, 0);
-        halfBody(pose, buffers, light, skin, lower, stage(zombie) > 0);
+        halfBody(pose, buffers, light, skin, lower, ZombieGraphics.zombies() != ZombieGraphics.Detail.NORMAL);
         model.body.resetPose();
         guts(pose, buffers, light, model.body, 11, -1); // spine sticking up
         pose.popPose();
@@ -270,12 +271,12 @@ public class ZombieLooks {
 
     private static void halfBody(PoseStack pose, MultiBufferSource buffers, int light,
                                  ResourceLocation skin, ModelPart[] parts, boolean torn) {
-        for (ResourceLocation texture : new ResourceLocation[] {skin, torn ? own("torn") : skin}) {
-            VertexConsumer buffer = buffers.getBuffer(RenderType.entityTranslucent(texture));
-            for (ModelPart part : parts) {
-                part.resetPose();
-                part.render(pose, buffer, light, OverlayTexture.NO_OVERLAY);
-            }
+        VertexConsumer buffer = buffers.getBuffer(
+                RenderType.entityCutoutNoCull(torn ? own("overgrown") : skin));
+        for (ModelPart part : parts) {
+            part.resetPose();
+            part.visible = true;
+            part.render(pose, buffer, light, OverlayTexture.NO_OVERLAY);
         }
     }
 
@@ -340,138 +341,167 @@ public class ZombieLooks {
             return LayerDefinition.create(mesh, 16, 16).bakeRoot();
         });
         pose.pushPose();
-        parent.translateAndRotate(pose);
+        if (parent != null) parent.translateAndRotate(pose);
         part.render(pose, buffer, light, overlay);
         pose.popPose();
     }
 
-    // Wounds, rot and (from day 50) red eyes
+    // The overgrown look: toothed lilies, blossoms, thorny vines and bare bone
     private class Growths extends RenderLayer<Zombie, ZombieModel<Zombie>> {
+        private PoseStack pose;
+        private MultiBufferSource buffers;
+        private int light, overlay;
+
         Growths(RenderLayerParent<Zombie, ZombieModel<Zombie>> parent) {
             super(parent);
         }
 
-        // An arm hanging low on an exposed bone, swinging loosely
-        private void dangle(PoseStack pose, MultiBufferSource buffers, int light, Zombie zombie,
-                            ModelPart arm, int side, float age) {
-            float x = arm.x, y = arm.y, z = arm.z, rx = arm.xRot, ry = arm.yRot, rz = arm.zRot;
-            arm.visible = true;
-            arm.xRot = 0;
-            arm.yRot = 0;
-            arm.zRot = 0;
-            spike(pose, buffers.getBuffer(RenderType.entityCutoutNoCull(own("bone"))), light,
-                    OverlayTexture.NO_OVERLAY, arm, side * 0.5F - 0.5F, -1, -0.5F, 1);
-            box(pose, buffers.getBuffer(RenderType.entityCutoutNoCull(own("bone"))), light,
-                    OverlayTexture.NO_OVERLAY, arm, side * 0.5F - 0.5F, -1, -0.5F, 1, 7, 1);
-            VertexConsumer joint = buffers.getBuffer(RenderType.entityCutoutNoCull(own("bone")));
-            box(pose, joint, light, OverlayTexture.NO_OVERLAY, arm, side < 0 ? -0.5F : -2.0F, -1, -0.5F, 2.5F, 1, 1);
-            VertexConsumer sinew = buffers.getBuffer(RenderType.entityCutoutNoCull(own("vein")));
-            box(pose, sinew, light, OverlayTexture.NO_OVERLAY, arm, side < 0 ? -0.5F : -2.0F, 0, -0.3F, 2.5F, 0.5F, 0.5F);
-            arm.y = y + 7;
-            arm.x = x;
-            arm.xRot = Mth.sin(age * 0.15F) * 0.35F;
-            arm.zRot = -side * 0.15F;
-            for (ResourceLocation texture : new ResourceLocation[] {
-                    ZombieLooks.skin(ZombieLooks.this.zombieRenderer, zombie), own("torn")}) {
-                arm.render(pose, buffers.getBuffer(RenderType.entityTranslucent(texture)),
-                        light, OverlayTexture.NO_OVERLAY);
-            }
-            arm.x = x; arm.y = y; arm.z = z;
-            arm.xRot = rx; arm.yRot = ry; arm.zRot = rz;
-            arm.visible = false;
-        }
-
-        // One new horror every 10 days. Stage 0 adds nothing
-        private void gore(PoseStack pose, MultiBufferSource buffers, int light, Zombie zombie, float age) {
-            int s = stage(zombie);
-            if (s == 0) return;
-            ZombieModel<Zombie> m = getParentModel();
-            int none = LivingEntityRenderer.getOverlayCoords(zombie, 0);
-            // Ask for each buffer right before drawing with it
-            VertexConsumer vein = buffers.getBuffer(RenderType.entityCutoutNoCull(own("vein")));
-            if (s >= 4) for (int i = 0; i < Math.min(s + 1, 9); i++) {                    // day 40: guts
-                box(pose, vein, light, none, m.body, -2 + Mth.sin(age * 0.1F + i) * 0.4F + (i % 3), 7 + i, -3, 1.6F, 1.6F, 1.2F);
-            }
-            if (s >= 7) box(pose, vein, light, none, m.head, -0.3F, -9.4F, -3.2F, 0.6F, 2, 6.4F);
-            VertexConsumer flesh = buffers.getBuffer(RenderType.entityCutoutNoCull(own("flesh")));
-            box(pose, flesh, light, none, m.body, -3, 6, -2.4F, 6, 4, 0.5F);              // day 10: torn belly
-            if (s >= 7) box(pose, flesh, light, none, m.head, -2, -9.2F, -3, 4, 1.4F, 6);   // day 70: brain
-            flowers(pose, buffers, light, none, zombie, s);
-            if (s < 2) return;
-            VertexConsumer bone = buffers.getBuffer(RenderType.entityCutoutNoCull(own("bone")));
-            if (s >= 5) for (int i = 0; i < 3; i++) {                                     // day 50: broken ribs
-                box(pose, bone, light, none, m.body, -5 + i, 2 + i * 2, -3.5F, 4, 0.7F, 1);
-            }
-            if (s >= 8) for (int i = 0; i < 4; i++) {                                     // day 80: ribcage and spine
-                for (int side : new int[] {-1, 1}) {
-                    box(pose, bone, light, none, m.body, side * 2.8F - 0.4F, 1.5F + i * 2, -4.5F, 0.8F, 0.8F, 2.5F);
-                    box(pose, bone, light, none, m.body, side * 1.8F - 1, 1.5F + i * 2, -4.5F, 2, 0.8F, 0.8F);
-                }
-                box(pose, bone, light, none, m.body, -0.8F, 0.5F + i * 2.6F, 1.8F, 1.6F, 1.6F, 2.4F);
-            }
-            if (s >= 9) for (int i = 0; i < 3; i++) {                                     // day 90: claws
-                if (m.rightArm.visible) box(pose, bone, light, none, m.rightArm, -2.8F + i * 1.4F, 9.5F, -1.5F, 0.6F, s - 5, 0.6F);
-                if (m.leftArm.visible) box(pose, bone, light, none, m.leftArm, -0.6F + i * 1.2F, 9.5F, -1.5F, 0.6F, s - 5, 0.6F);
-            }
-        }
-
-        // Blooms take root on more of the body every 10 days, with vines around them
-        private void flowers(PoseStack pose, MultiBufferSource buffers, int light, int none,
-                             Zombie zombie, int stage) {
-            ZombieModel<Zombie> m = getParentModel();
-            java.util.Random r = new java.util.Random(zombie.getUUID().getLeastSignificantBits() ^ 99);
-            ModelPart[] parts = {m.head, m.body, m.rightArm, m.leftArm, m.head, m.body, m.rightLeg, m.leftLeg};
-            for (int i = 0; i < Math.min(stage * 2, ZombieGraphics.zombies() == ZombieGraphics.Detail.FULL ? 24 : 8); i++) {
-                ModelPart part = parts[i % parts.length];
-                // Head, chest or back, outer arms and legs
-                float x = part == m.head ? -4 + r.nextFloat() * 8 : -2 + r.nextFloat() * 4;
-                float y = part == m.head ? -8.6F + (i % 3) : r.nextFloat() * 9;
-                float z = part == m.head ? 4.4F : (r.nextBoolean() ? -2.4F : 2.4F); // never on the face
-                String petal = r.nextBoolean() ? "petal_red" : "petal_pink";
-                if (!part.visible) continue;
-
-                VertexConsumer stem = buffers.getBuffer(RenderType.entityCutoutNoCull(own("stem")));
-                box(pose, stem, light, none, part, x - 0.2F, y, z - 0.2F, 0.4F, 3, 0.4F);  // vine
-                if (ZombieGraphics.zombies() == ZombieGraphics.Detail.FULL) box(pose, stem, light, none, part, x - 1.4F, y + 1.6F, z - 0.15F, 1.2F, 0.6F, 0.3F); // leaf
-                VertexConsumer bloom = buffers.getBuffer(RenderType.entityCutoutNoCull(own(petal)));
-                box(pose, bloom, light, none, part, x - 1.6F, y - 0.5F, z - 0.25F, 3.2F, 1, 0.5F);
-                box(pose, bloom, light, none, part, x - 0.5F, y - 1.6F, z - 0.25F, 1, 3.2F, 0.5F);
-                VertexConsumer pollen = buffers.getBuffer(RenderType.entityCutoutNoCull(own("pollen")));
-                box(pose, pollen, light, none, part, x - 0.5F, y - 0.5F, z - 0.45F, 1, 1, 0.9F);
-            }
+        // Asks for the buffer right before drawing with it
+        private void cube(String texture, ModelPart parent, float x, float y, float z, float w, float h, float d) {
+            box(pose, buffers.getBuffer(RenderType.entityCutoutNoCull(own(texture))), light, overlay,
+                    parent, x, y, z, w, h, d);
         }
 
         @Override
-        public void render(PoseStack pose, MultiBufferSource buffers, int light, Zombie zombie,
+        public void render(PoseStack stack, MultiBufferSource source, int packed, Zombie zombie,
                            float limbSwing, float limbSwingAmount, float partialTick,
                            float age, float headYaw, float headPitch) {
-            int stage = stage(zombie);
-            if (zombie.isInvisible() || ZombieGraphics.zombies() == ZombieGraphics.Detail.NORMAL) return;
-            // The tiny extras can't really be made out from far away
+            ZombieGraphics.Detail detail = ZombieGraphics.zombies();
+            if (zombie.isInvisible() || detail == ZombieGraphics.Detail.NORMAL || zombie.deathTime > 0) return;
+            pose = stack;
+            buffers = source;
+            light = packed;
+            overlay = LivingEntityRenderer.getOverlayCoords(zombie, 0);
             boolean near = Minecraft.getInstance().gameRenderer.getMainCamera().getPosition()
                     .distanceToSqr(zombie.position()) < 32 * 32;
-            if (near && !zombie.isBaby()) gore(pose, buffers, light, zombie, age);
-            if (stage > 0) {
-                getParentModel().renderToBuffer(pose,
-                        buffers.getBuffer(RenderType.entityTranslucent(own("stage" + stage))),
-                        light, LivingEntityRenderer.getOverlayCoords(zombie, 0));
-            }
-
-            int hang = hanging(zombie);
-            if (hang != 0 && zombie.deathTime == 0) {
-                dangle(pose, buffers, light, zombie, hang == 1 ? getParentModel().rightArm
-                        : getParentModel().leftArm, hang == 1 ? -1 : 1, age);
-            }
-            int variant = variant(zombie);
-
-            // 3D tumors and bone spikes that follow the body parts
-            VertexConsumer flesh = buffers.getBuffer(RenderType.entityCutoutNoCull(
-                    ResourceLocation.fromNamespaceAndPath(ZombieEvolution.MODID, "textures/flesh.png")));
+            boolean full = detail == ZombieGraphics.Detail.FULL;
             ZombieModel<Zombie> m = getParentModel();
-            int overlay = LivingEntityRenderer.getOverlayCoords(zombie, 0);
-            // Spine spikes, one more every two stages
-            for (int i = 0; i < stage / 2; i++) {
-                spike(pose, flesh, light, overlay, m.body, -0.5F, 1 + i * 2.2F, 2, 2 + stage / 3);
+            VertexConsumer skin = buffers.getBuffer(RenderType.entityCutoutNoCull(own("overgrown")));
+            m.head.visible = m.body.visible = m.rightLeg.visible = true;
+            m.renderToBuffer(pose, skin, light, overlay); // head, body and right leg
+            m.head.visible = m.body.visible = m.rightLeg.visible = false;
+            if (zombie.isBaby()) return;
+
+            // Arms hang at his sides until he goes for someone (or has something to hold or wear)
+            ModelPart right = m.rightArm, left = m.leftArm;
+            float rx = right.xRot, ry = right.yRot, rz = right.zRot, lx = left.xRot, ly = left.yRot, lz = left.zRot;
+            boolean relaxed = !zombie.isAggressive() && zombie.getMainHandItem().isEmpty()
+                    && zombie.getOffhandItem().isEmpty()
+                    && zombie.getItemBySlot(net.minecraft.world.entity.EquipmentSlot.CHEST).isEmpty();
+            if (relaxed) {
+                right.xRot = Mth.cos(limbSwing * 0.66F) * limbSwingAmount * 0.6F;
+                left.xRot = -right.xRot;
+                right.yRot = left.yRot = 0;
+                right.zRot = 0.08F;
+                left.zRot = -0.08F;
+            }
+            right.visible = true;
+            right.xScale = right.zScale = 1.15F;
+            right.render(pose, buffers.getBuffer(RenderType.entityCutoutNoCull(own("overgrown"))), light, overlay);
+            right.xScale = right.zScale = 1;
+            right.visible = false;
+            bones(left, m.leftLeg);
+
+            lilies(m, near, full);
+            if (near) {
+                vines(m);
+                blossoms(m, full ? 1 : 2);
+            }
+            right.xRot = rx;
+            right.yRot = ry;
+            right.zRot = rz;
+            left.xRot = lx;
+            left.yRot = ly;
+            left.zRot = lz;
+        }
+
+        // The left arm and shin are stripped to the bone
+        private void bones(ModelPart arm, ModelPart leg) {
+            cube("shirt", arm, -1.2F, -2.3F, -2.2F, 4.4F, 4, 4.4F);
+            cube("bone", arm, 0.3F, 1.5F, -0.8F, 1.6F, 3.5F, 1.6F);
+            cube("bone", arm, -0.2F, 4.6F, -1.2F, 2.6F, 1.4F, 2.4F);
+            cube("bone", arm, -0.2F, 6, -0.5F, 0.8F, 3, 1);
+            cube("bone", arm, 1.6F, 6, -0.5F, 0.8F, 3, 1);
+            cube("bone", arm, -0.5F, 8.8F, -1.4F, 3.2F, 2.4F, 2.8F);
+            cube("pants", leg, -2, 0, -2, 4, 5.5F, 4);
+            cube("bone", leg, -1.6F, 5.5F, -1.6F, 3.2F, 1.8F, 3.2F);
+            cube("bone", leg, -1.2F, 7.3F, -0.6F, 0.8F, 3.2F, 1.2F);
+            cube("bone", leg, 0.4F, 7.3F, -0.6F, 0.8F, 3.2F, 1.2F);
+            cube("bone", leg, -1.8F, 10.4F, -2.4F, 3.6F, 1.6F, 4.4F);
+        }
+
+        private void lilies(ZombieModel<Zombie> m, boolean near, boolean full) {
+            lily(m.head, -3.8F, -7.4F, -3.8F, -0.5F, -0.3F, -1, 1.25F, near);
+            lily(m.rightArm, -2.6F, 0, -2.4F, -0.7F, -0.4F, -1, 1.1F, near);
+            lily(m.body, 1.4F, 5, -3, 0.1F, 0, -1, 1.1F, near);
+            if (!full) return;
+            lily(m.head, 4.4F, -4.5F, -1.5F, 1, 0, -0.6F, 0.85F, near);
+            lily(m.leftLeg, 0.6F, 4.6F, -2.6F, 0.2F, 0, -1, 0.9F, near);
+        }
+
+        // A five-petalled mouth facing (dx, dy, dz), with teeth round its throat
+        private void lily(ModelPart part, float x, float y, float z, float dx, float dy, float dz,
+                          float size, boolean teeth) {
+            pose.pushPose();
+            part.translateAndRotate(pose);
+            pose.translate(x / 16, y / 16, z / 16);
+            pose.mulPose(Axis.YP.rotation((float) Math.atan2(-dx, -dz)));
+            pose.mulPose(Axis.XP.rotation((float) Math.atan2(dy, Math.sqrt(dx * dx + dz * dz))));
+            pose.scale(size, size, size);
+            for (int k = 0; k < 5; k++) {
+                pose.pushPose();
+                pose.mulPose(Axis.ZP.rotationDegrees(k * 72));
+                pose.mulPose(Axis.XP.rotationDegrees(-30));
+                cube("petal_pink", null, -1.4F, 0.6F, -0.2F, 2.8F, 2.8F, 0.5F);
+                pose.translate(0, 3.3F / 16, 0);
+                pose.mulPose(Axis.XP.rotationDegrees(55)); // the tips curl back
+                cube("petal_pink", null, -0.8F, 0, -0.2F, 1.6F, 1.6F, 0.4F);
+                pose.popPose();
+            }
+            cube("petal_red", null, -1.6F, -1.6F, -0.3F, 3.2F, 3.2F, 0.5F);
+            cube("vein", null, -1, -1, -0.6F, 2, 2, 0.4F);
+            if (teeth) for (int k = 0; k < 8; k++) {
+                double a = k * Math.PI / 4;
+                cube("pollen", null, (float) Math.cos(a) * 1.1F - 0.2F, (float) Math.sin(a) * 1.1F - 0.2F,
+                        -1.5F, 0.4F, 0.4F, 1.1F);
+            }
+            pose.popPose();
+        }
+
+        // A lumpy thorny cord between two points on a body part
+        private void vine(ModelPart part, float x0, float y0, float z0, float x1, float y1, float z1) {
+            int steps = (int) Math.ceil(Math.max(Math.abs(x1 - x0), Math.abs(y1 - y0)) / 0.9F);
+            for (int i = 0; i <= steps; i++) {
+                float t = (float) i / steps, wave = Mth.sin(i * 1.7F) * 0.3F;
+                cube("thorn_vine", part, x0 + (x1 - x0) * t + wave - 0.6F, y0 + (y1 - y0) * t - 0.6F,
+                        z0 + (z1 - z0) * t - 0.5F, 1.2F, 1.2F, 1);
+            }
+        }
+
+        private void vines(ZombieModel<Zombie> m) {
+            vine(m.body, -4, 0.5F, -2.3F, 4, 11, -2.3F);
+            vine(m.body, 4, 2, -2.3F, -3.5F, 11.5F, -2.3F);
+            vine(m.head, -4, -6, -4.2F, -1, -8, -4.2F);
+            vine(m.head, 3, -8, -4.2F, 4.2F, -1, -4.2F);
+            vine(m.rightArm, -3.2F, 3, -2.4F, 1, 7.5F, -2.4F);
+            vine(m.leftArm, -0.3F, 3, -1.3F, 2.3F, 8, -1.3F);
+            vine(m.rightLeg, 2, 0, -2.3F, -2, 9, -2.3F);
+            vine(m.leftLeg, -1.8F, 6, -1.8F, 1.6F, 10.5F, -1.4F);
+        }
+
+        private void blossoms(ZombieModel<Zombie> m, int skip) {
+            ModelPart[] parts = {m.head, m.body, m.rightLeg, m.head, m.body, m.rightArm, m.rightLeg,
+                    m.leftArm, m.body, m.leftLeg, m.head, m.rightArm, m.rightLeg, m.body};
+            float[][] at = {{2, -8.2F, -4.6F}, {0, 2, -3}, {0, 3, -2.8F}, {3.6F, -2.5F, -4.6F},
+                    {-2, 7.5F, -3}, {-2, 6.5F, -2.7F}, {-1, 7, -2.8F}, {2.4F, 2.5F, -2.6F},
+                    {-1.5F, 11, -3}, {0.5F, 9, -2.2F}, {1, -9.2F, 0}, {-3.6F, 9, -2.7F},
+                    {0.5F, 10.5F, -2.8F}, {2.5F, 8.5F, -3}};
+            for (int i = 0; i < parts.length; i += skip) {
+                float x = at[i][0], y = at[i][1], z = at[i][2];
+                cube("petal_pink", parts[i], x - 1.1F, y - 0.4F, z, 2.2F, 0.8F, 0.4F);
+                cube("petal_pink", parts[i], x - 0.4F, y - 1.1F, z, 0.8F, 2.2F, 0.4F);
+                cube("pollen", parts[i], x - 0.35F, y - 0.35F, z - 0.3F, 0.7F, 0.7F, 0.4F);
+                if (i % 3 == 0) cube("stem", parts[i], x + 0.9F, y + 0.6F, z + 0.1F, 1.4F, 0.9F, 0.3F);
             }
         }
     }

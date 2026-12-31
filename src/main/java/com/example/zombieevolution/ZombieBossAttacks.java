@@ -50,7 +50,7 @@ public class ZombieBossAttacks {
     private static final int MAX_MINIONS = 6;
     private static final int RISE = 60;
     private static final double DEPTH = 2.1;
-    private static final String MINION = "bloomMinion", RISING = "bloomMinionFloor";
+    static final String MINION = "bloomMinion", RISING = "bloomMinionFloor";
 
     public record Vine(int boss, int player, int code, double x, double y, double z) implements CustomPacketPayload {
         static final Type<Vine> TYPE = new Type<>(
@@ -98,6 +98,7 @@ public class ZombieBossAttacks {
     private static final List<Zombie> rising = new ArrayList<>();
 
     static void register(IEventBus modBus) {
+        ZombieExtras.register();
         modBus.addListener((RegisterPayloadHandlersEvent event) -> {
             var registrar = event.registrar("3");
             registrar.playToClient(Vine.TYPE, Vine.CODEC,
@@ -116,6 +117,19 @@ public class ZombieBossAttacks {
             ZombieBossMoves.clear();
             rising.clear();
         });
+    }
+
+    // Lets go of everyone and sends the summoned zombies away
+    static void stop(ServerLevel level, Zombie boss) {
+        for (Lash lash : lashes) {
+            lash.stage = RELEASE;
+            send(lash);
+        }
+        lashes.clear();
+        ZombieExtras.clean(level, boss);
+        ZombieBossMoves.clear();
+        level.getEntitiesOfClass(Zombie.class, boss.getBoundingBox().inflate(64),
+                z -> z.getPersistentData().getBoolean(MINION)).forEach(Zombie::discard);
     }
 
     private static void bossTick(EntityTickEvent.Post event) {
@@ -147,6 +161,7 @@ public class ZombieBossAttacks {
                 int pick = level.random.nextInt(ZombieBossMoves.COUNT + 4);
                 if (pick == last) pick = (pick + 1) % (ZombieBossMoves.COUNT + 4);
                 data.putInt("bloomLastMove", pick + 1);
+                if (pick == ZombieBossMoves.QUAKE) pick = ZombieBossMoves.ERUPTION;
                 if (pick < ZombieBossMoves.COUNT) ZombieBossMoves.start(level, zombie, targets, pick);
                 else attack(level, zombie, targets);
             }

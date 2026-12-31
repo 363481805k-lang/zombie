@@ -93,7 +93,7 @@ public class ZombieVineRenderer {
 
     // True while the Titan's back tendrils are stretched out attacking
     static boolean striking(int boss) {
-        return lashes.values().stream().anyMatch(
+        return ZombieDeathClient.active(boss) || lashes.values().stream().anyMatch(
                 l -> l.vine.boss() == boss && l.vine.kind() == ZombieBossAttacks.TENDRIL);
     }
 
@@ -136,7 +136,7 @@ public class ZombieVineRenderer {
     private static void render(RenderLevelStageEvent event) {
         Vec3 entrance = ZombieCutsceneClient.riseSpot();
         if (event.getStage() != RenderLevelStageEvent.Stage.AFTER_ENTITIES
-                || lashes.isEmpty() && entrance == null) return;
+                || lashes.isEmpty() && entrance == null && !ZombieDeathClient.running()) return;
         Minecraft mc = Minecraft.getInstance();
         if (mc.level == null) return;
         float partial = event.getPartialTick().getGameTimeDeltaPartialTick(false);
@@ -151,6 +151,7 @@ public class ZombieVineRenderer {
         pose.pushPose();
         pose.translate(-camera.x, -camera.y, -camera.z);
         if (entrance != null) eruption(pose, out, mc, entrance, ZombieCutsceneClient.time() + partial);
+        ZombieDeathClient.tendrils(pose, out, mc, partial);
         for (Lash lash : lashes.values()) {
             if (!(mc.level.getEntity(lash.vine.boss()) instanceof LivingEntity boss)) continue;
             Entity victim = mc.level.getEntity(lash.vine.player());
@@ -223,7 +224,7 @@ public class ZombieVineRenderer {
     }
 
     // A wavy, arching vine; reach is how much of the way it has got
-    private static void rope(PoseStack pose, VertexConsumer out, Minecraft mc, Vec3 start, Vec3 end,
+    static void rope(PoseStack pose, VertexConsumer out, Minecraft mc, Vec3 start, Vec3 end,
             float reach, double arch, double sway, float age, float thick) {
         Vec3 last = start;
         int parts = ZombieGraphics.pick(8, 12, 18);

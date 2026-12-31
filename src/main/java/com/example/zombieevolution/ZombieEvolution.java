@@ -60,7 +60,8 @@ public class ZombieEvolution {
         NeoForge.EVENT_BUS.addListener(this::onClimb);
         new ZombieBoss();
         new ZombieStages();
-        new ZombiePetalSpread();
+        new ZombiePetalSpread(modBus);
+        ZombieDeath.register(modBus);
         NeoForge.EVENT_BUS.addListener(this::onSplit);
         NeoForge.EVENT_BUS.addListener(this::onSunburn);
         NeoForge.EVENT_BUS.addListener(this::onHordeTick);

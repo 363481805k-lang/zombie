@@ -49,6 +49,10 @@ public class ZombieBlocks {
     static final DeferredBlock<Block> ROOT_SOIL = BLOCKS.register("root_soil",
             () -> new Block(Properties.of().strength(0.6F).sound(SoundType.ROOTED_DIRT)));
 
+    static final java.util.List<DeferredBlock<Block>> GROUND_VINES = java.util.stream.IntStream.range(0, 3)
+            .mapToObj(i -> BLOCKS.<Block>register("grasping_vine_" + i, () -> new Block(Properties.of()
+                    .noCollission().noOcclusion().instabreak().sound(SoundType.VINE)))).toList();
+
     private static DeferredBlock<Block> stone(String name, int light) {
         return BLOCKS.register(name, () -> new Block(Properties.of().strength(1.5F, 6.0F)
                 .sound(SoundType.STONE).lightLevel(state -> light)));

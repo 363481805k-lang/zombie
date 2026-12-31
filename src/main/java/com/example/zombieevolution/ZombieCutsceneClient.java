@@ -130,7 +130,7 @@ public class ZombieCutsceneClient {
         }
     }
 
-    private static void stopMusic() {
+    static void stopMusic() {
         if (music != null) Minecraft.getInstance().getSoundManager().stop(music);
         music = null;
         fight = null;
@@ -219,7 +219,7 @@ public class ZombieCutsceneClient {
     }
 
     // Moves the camera smoothly, or jumps straight there on a cut
-    private static void aim(Vec3 from, Vec3 at, boolean cut) {
+    static Entity aim(Vec3 from, Vec3 at, boolean cut) {
         Minecraft mc = Minecraft.getInstance();
         if (camera == null) {
             camera = new ArmorStand(EntityType.ARMOR_STAND, mc.level);
@@ -242,6 +242,11 @@ public class ZombieCutsceneClient {
         camera.zo = camera.zOld = cut ? from.z : old.z;
         camera.yRotO = camera.yHeadRotO = cut ? yaw : oldYaw;
         camera.xRotO = cut ? pitch : oldPitch;
+        return camera;
+    }
+
+    static void resetCamera() {
+        camera = null;
     }
 
     private static void input(MovementInputUpdateEvent event) {

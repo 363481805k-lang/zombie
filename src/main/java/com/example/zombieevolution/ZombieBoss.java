@@ -49,6 +49,7 @@ public class ZombieBoss {
         NeoForge.EVENT_BUS.addListener(this::commands);
         NeoForge.EVENT_BUS.addListener(this::testCommands);
         NeoForge.EVENT_BUS.addListener(this::onLeave);
+        NeoForge.EVENT_BUS.addListener(this::onLoad);
     }
 
     static boolean isBoss(Entity entity) {
@@ -120,6 +121,11 @@ public class ZombieBoss {
         if (event.getLevel() instanceof ServerLevel level && isBoss(event.getEntity())
                 && reason != null && reason.shouldDestroy()) {
             setAlive(level, false);
+            bar.removeAllPlayers();
+            // /kill skips the death scene but still heals the land
+            if (reason == Entity.RemovalReason.KILLED && level == level.getServer().overworld()) {
+                ZombiePetalSpread.restore(level);
+            }
             ZombieBossHearts.remove(level, (Zombie) event.getEntity());
         }
     }
@@ -131,6 +137,7 @@ public class ZombieBoss {
 
     // A copy of the saved flag: world generation asks from another thread
     private static volatile boolean bossAlive;
+    private static volatile BlockPos arenaCenterCache; // loading must not touch saved data
 
     static boolean alive() {
         return bossAlive;
@@ -142,6 +149,37 @@ public class ZombieBoss {
         if (data.alive == alive) return;
         data.alive = alive;
         data.setDirty();
+        if (alive) clearOutside(level.getServer().overworld(), data.center);
+    }
+
+    // An ordinary zombie beyond the arena wall (named ones are spared)
+    private static boolean outsider(Entity entity, BlockPos center) {
+        if (center == null || !(entity instanceof Zombie zombie) || isBoss(zombie)
+                || zombie instanceof net.minecraft.world.entity.monster.ZombifiedPiglin || zombie.hasCustomName()
+                || zombie.getPersistentData().getBoolean(ZombieBossAttacks.MINION)) return false;
+        double x = zombie.getX() - center.getX(), z = zombie.getZ() - center.getZ();
+        return x * x + z * z > 26 * 26;
+    }
+
+    // Removed outright, not killed, so splitting and other death effects do not go off
+    private static void clearOutside(ServerLevel level, BlockPos center) {
+        java.util.List<Entity> found = new java.util.ArrayList<>();
+        for (Entity entity : level.getAllEntities()) {
+            if (outsider(entity, center)) found.add(entity);
+        }
+        for (Entity entity : found) {
+            level.sendParticles(net.minecraft.core.particles.ParticleTypes.POOF,
+                    entity.getX(), entity.getY() + 1, entity.getZ(), 20, 0.3, 0.6, 0.3, 0.02);
+            entity.discard();
+        }
+    }
+
+    // Ones saved in far-off chunks are removed as those load
+    private void onLoad(net.neoforged.neoforge.event.entity.EntityJoinLevelEvent event) {
+        if (bossAlive && event.loadedFromDisk() && event.getLevel() instanceof ServerLevel level
+                && level == level.getServer().overworld() && outsider(event.getEntity(), arenaCenterCache)) {
+            event.setCanceled(true);
+        }
     }
 
     // Null until the arena is built
@@ -240,7 +278,7 @@ public class ZombieBoss {
                 setAlive(here, true); // also covers Titans from older saves and /bloom summon
             }
             bar.setProgress(zombie.getHealth() / zombie.getMaxHealth());
-            bar.setVisible(zombie.isAlive());
+            bar.setVisible(zombie.isAlive() && !data.contains(ZombieDeath.DYING));
             if (zombie.tickCount % 20 == 0 && zombie.level() instanceof ServerLevel level) {
                 bar.removeAllPlayers();
                 for (ServerPlayer player : level.players()) {
@@ -253,6 +291,7 @@ public class ZombieBoss {
     private void onServerTick(ServerTickEvent.Post event) {
         ServerLevel level = event.getServer().overworld();
         bossAlive = data(level).alive;
+        arenaCenterCache = data(level).center;
         if (event.getServer().getTickCount() % 10 != 0 || level.players().isEmpty()
                 || level.getDifficulty() == Difficulty.PEACEFUL
                 || level.getDayTime() / 24000L < BOSS_DAY) return;
@@ -284,7 +323,7 @@ public class ZombieBoss {
             if (boss == null) return;
             ZombieCutscene.start(level, center, boss, player);
             saved.spawned = true;
-            saved.alive = true;
+            setAlive(level, true);
             saved.setDirty();
             event.getServer().getPlayerList().broadcastSystemMessage(Component.literal(
                     "The OverGrowth has awoken. Only Fire Aspect and Flame can hurt it."), false);
