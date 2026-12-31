@@ -36,6 +36,7 @@ import net.neoforged.neoforge.common.NeoForge;
 public class ZombieLooks {
     public ZombieLooks(IEventBus modBus) {
         ZombieCutsceneClient.init();
+        ZombieVineRenderer.init();
         modBus.addListener(this::addLayers);
         NeoForge.EVENT_BUS.addListener(this::distort);
         NeoForge.EVENT_BUS.addListener(this::bossBar);
@@ -153,6 +154,14 @@ public class ZombieLooks {
     // Lopsided body: swollen head, one huge arm, one withered arm
     private void distort(RenderLivingEvent.Pre<?, ?> event) {
         if (!(event.getEntity() instanceof Zombie zombie)) return;
+        if (boss(zombie)) { // the Titan has its own model
+            event.setCanceled(true);
+            if (!zombie.isInvisible()) {
+                BloomTitanModel.render(event.getPoseStack(), event.getMultiBufferSource(),
+                        event.getPackedLight(), zombie, event.getPartialTick());
+            }
+            return;
+        }
         if (!(event.getRenderer().getModel() instanceof HumanoidModel<?> model)) return;
         // Normal zombie shape, no swelling
         for (ModelPart part : new ModelPart[] {model.head, model.hat, model.body, model.rightArm,
@@ -165,17 +174,10 @@ public class ZombieLooks {
         model.rightArm.visible = hang != 1;
         model.leftArm.visible = hang != 2;
 
-        if (boss(zombie)) { // huge muscles
-            scale(model.body, 1.7F, 1);
-            scale(model.rightArm, 2.0F, 1.15F);
-            scale(model.leftArm, 2.0F, 1.15F);
-            scale(model.rightLeg, 1.35F, 1);
-            scale(model.leftLeg, 1.35F, 1);
-        }
         model.head.zRot = 0; // shared model, so reset each time
         if (zombie.deathTime == 0 && stage(zombie) > 0) animate(event, model, zombie);
 
-        if (zombie.deathTime > 0 && !zombie.isBaby() && !boss(zombie)) {
+        if (zombie.deathTime > 0 && !zombie.isBaby()) {
             event.setCanceled(true); // replace the normal death with the split
             split(event, event.getRenderer(), model, zombie);
         }
@@ -392,25 +394,6 @@ public class ZombieLooks {
             }
         }
 
-        // Muscle fibres, a mass of blooms, long vines and fallen petals
-        private void overgrowth(PoseStack pose, MultiBufferSource buffers, int light, Zombie zombie) {
-            ZombieModel<Zombie> m = getParentModel();
-            int none = LivingEntityRenderer.getOverlayCoords(zombie, 0);
-            m.renderToBuffer(pose, buffers.getBuffer(RenderType.entityTranslucent(own("torn"))), light, none);
-            flowers(pose, buffers, light, none, zombie, 12);
-            VertexConsumer stem = buffers.getBuffer(RenderType.entityCutoutNoCull(own("stem")));
-            for (int i = 0; i < 10; i++) {
-                float x = -4 + i * 0.85F;
-                box(pose, stem, light, none, m.body, x, -1 + (i % 3), 2.2F, 0.5F, 12, 0.5F);   // back vines
-                box(pose, stem, light, none, m.body, x, -4 - (i % 4), 0.5F, 0.4F, 5, 0.4F);    // shoulder stems
-                box(pose, stem, light, none, m.body, -4, 1 + i, -2.4F, 8, 0.4F, 0.3F);         // wrapping vines
-            }
-            VertexConsumer petals = buffers.getBuffer(RenderType.entityCutoutNoCull(own("petal_pink")));
-            for (int i = 0; i < 10; i++) {
-                box(pose, petals, light, none, m.body, -5 + i, -5 - (i % 4), 0, 1.6F, 0.4F, 1.6F);
-            }
-        }
-
         @Override
         public void render(PoseStack pose, MultiBufferSource buffers, int light, Zombie zombie,
                            float limbSwing, float limbSwingAmount, float partialTick,
@@ -418,7 +401,6 @@ public class ZombieLooks {
             int stage = stage(zombie);
             if (zombie.isInvisible()) return;
             if (!zombie.isBaby()) gore(pose, buffers, light, zombie, age);
-            if (boss(zombie)) overgrowth(pose, buffers, light, zombie);
             if (stage > 0) {
                 getParentModel().renderToBuffer(pose,
                         buffers.getBuffer(RenderType.entityTranslucent(own("stage" + stage))),

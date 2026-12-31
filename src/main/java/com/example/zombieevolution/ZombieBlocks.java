@@ -39,6 +39,21 @@ public class ZombieBlocks {
             () -> new CarpetBlock(Properties.of().instabreak().sound(SoundType.MOSS_CARPET)
                     .pushReaction(PushReaction.DESTROY)));
 
+    // Arena stonework
+    static final DeferredBlock<Block> BRICKS = stone("bloom_bricks", 0);
+    static final DeferredBlock<Block> CRACKED_BRICKS = stone("cracked_bloom_bricks", 0);
+    static final DeferredBlock<Block> MOSSY_BRICKS = stone("mossy_bloom_bricks", 0);
+    static final DeferredBlock<Block> CARVED = stone("carved_bloom_stone", 0);
+    static final DeferredBlock<Block> FLAGSTONE = stone("bloom_flagstone", 0);
+    static final DeferredBlock<Block> LANTERN = stone("bloom_lantern", 15);
+    static final DeferredBlock<Block> ROOT_SOIL = BLOCKS.register("root_soil",
+            () -> new Block(Properties.of().strength(0.6F).sound(SoundType.ROOTED_DIRT)));
+
+    private static DeferredBlock<Block> stone(String name, int light) {
+        return BLOCKS.register(name, () -> new Block(Properties.of().strength(1.5F, 6.0F)
+                .sound(SoundType.STONE).lightLevel(state -> light)));
+    }
+
     static void register(IEventBus modBus) {
         for (var block : BLOCKS.getEntries()) ITEMS.registerSimpleBlockItem(block);
         TABS.register("blocks", () -> CreativeModeTab.builder()

@@ -14,6 +14,7 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.sounds.SoundEvent;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.sounds.SoundSource;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.entity.monster.Zombie;
 import net.neoforged.bus.api.IEventBus;
 import net.neoforged.neoforge.common.NeoForge;
@@ -34,7 +35,8 @@ public class ZombieCutscene {
     private static final int DROP = (int) Math.round(DROP_SECONDS * 20);
     static final int LUNGE = Math.max(DROP, END + 10); // the Titan leaps here
     static final int MUSIC_START = LUNGE - DROP;       // above 0 only for an early drop
-    static final double DEPTH = 6;   // how far down the Titan starts
+    static final double DEPTH = 8.5; // how far down the Titan starts, raised claws included
+    static final int BACK = 10;      // the Titan comes up this far beyond the middle
     private static final String RISING = "bloomRising";
 
     public record Start(BlockPos center, int bossId, java.util.List<Integer> players) implements CustomPacketPayload {
@@ -97,13 +99,13 @@ public class ZombieCutscene {
         titan.setNoAi(true);
         titan.setInvulnerable(true);
         // Face the doorway, where the player comes from
-        titan.moveTo(arena.getX() + 0.5, arena.getY() - DEPTH, arena.getZ() + 0.5, -90, 0);
+        titan.moveTo(arena.getX() + 0.5 - BACK, arena.getY() - DEPTH, arena.getZ() + 0.5, -90, 0);
         titan.setYHeadRot(-90);
         titan.setYBodyRot(-90);
         level.addFreshEntity(titan);
 
-        // Everyone lines up inside the doorway, facing the middle: seven to a row
-        int[] across = {0, -1, 1, -2, 2, -3, 3};
+        // Everyone lines up in the entrance tunnel, facing the middle: five to a row
+        int[] across = {0, -1, 1, -2, 2};
         int place = 0;
         java.util.List<Integer> ids = viewers.stream()
                 .map(id -> level.getServer().getPlayerList().getPlayer(id))
@@ -112,7 +114,7 @@ public class ZombieCutscene {
             ServerPlayer viewer = level.getServer().getPlayerList().getPlayer(id);
             if (viewer == null) continue;
             viewer.stopRiding();
-            viewer.teleportTo(level, arena.getX() + 12.5 - 1.2 * (place / across.length), arena.getY(),
+            viewer.teleportTo(level, arena.getX() + 22.5 - 1.2 * (place / across.length), arena.getY(),
                     arena.getZ() + 0.5 + across[place % across.length], 90, 0);
             PacketDistributor.sendToPlayer(viewer, new Start(arena, titan.getId(), ids));
             place++;
@@ -144,13 +146,28 @@ public class ZombieCutscene {
             return;
         }
         time++;
-        double x = center.getX() + 0.5, y = center.getY(), z = center.getZ() + 0.5;
+        double x = center.getX() + 0.5 - BACK, y = center.getY(), z = center.getZ() + 0.5;
         if (time >= DIG && time <= RISEN) {
             double progress = (time - DIG) / (double) (RISEN - DIG);
-            boss.setPos(x, y - DEPTH * (1 - progress), z);
-            level.sendParticles(new BlockParticleOption(ParticleTypes.BLOCK,
-                    ZombieBlocks.ROT_MOSS.get().defaultBlockState()), x, y + 0.2, z, 25, 1.2, 0.2, 1.2, 0.2);
-            if (time % 8 == 0) sound(level, SoundEvents.ROOTED_DIRT_BREAK, 3.0F, 0.5F);
+            double depth = depth(progress);
+            boss.setPos(x, y - depth, z);
+            boolean heaving = depth(progress + 0.01) < depth;
+            var dirt = new BlockParticleOption(ParticleTypes.BLOCK, Blocks.ROOTED_DIRT.defaultBlockState());
+            // A ring of churning earth that bursts outward on every heave
+            for (int i = 0; i < 16; i++) {
+                double angle = i * Math.PI / 8 + time * 0.2;
+                double ring = 1 + 2.5 * progress;
+                level.sendParticles(dirt, x + Math.cos(angle) * ring, y + 0.1, z + Math.sin(angle) * ring,
+                        heaving ? 6 : 1, 0.2, heaving ? 0.6 : 0.05, 0.2, 0.2);
+            }
+            if (heaving && time % 5 == 0) sound(level, SoundEvents.ROOTED_DIRT_BREAK, 4.0F, 0.5F);
+            if (progress < 0.15 && time % 6 == 0) sound(level, SoundEvents.WARDEN_HEARTBEAT, 4.0F, 0.7F);
+            for (double burst : new double[] {0.15, 0.3, 0.45, 0.7}) { // each hand, then each big shove
+                if (time == DIG + (int) ((RISEN - DIG) * burst)) {
+                    level.sendParticles(dirt, x, y + 0.3, z, 200, 1.5, 0.4, 1.5, 0.5);
+                    sound(level, SoundEvents.WARDEN_DIG, 4.0F, 1.2F);
+                }
+            }
             if (time % 30 == 0) sound(level, SoundEvents.ZOMBIE_AMBIENT, 3.0F, 0.5F);
         }
         if (time == RISEN) sound(level, SoundEvents.RAVAGER_ROAR, 4.0F, 0.6F);
@@ -180,12 +197,24 @@ public class ZombieCutscene {
         double x = player.getX() - boss.getX(), z = player.getZ() - boss.getZ();
         double distance = Math.sqrt(x * x + z * z);
         if (distance > 0.1) {
-            double speed = Math.min(2.0, distance / 8.6); // lands about where you stand
+            double speed = Math.min(3.5, distance / 8.6); // lands about where you stand
             boss.setDeltaMovement(x / distance * speed, 0.7, z / distance * speed);
             boss.hurtMarked = true; // sends the new speed to players
         }
         if (!player.isCreative()) boss.setTarget(player);
         sound(level, SoundEvents.RAVAGER_ROAR, 4.0F, 0.8F);
+    }
+
+    // Blocks below the floor over time: it rises in shoves with pauses between
+    private static double depth(double progress) {
+        double[][] keys = {{0, DEPTH}, {0.15, DEPTH}, {0.3, 5.9}, {0.45, 5.4}, {0.6, 3.2}, {0.7, 2.9}, {0.9, 0}};
+        for (int i = 1; i < keys.length; i++) {
+            if (progress <= keys[i][0]) {
+                double t = Math.max(0, (progress - keys[i - 1][0]) / (keys[i][0] - keys[i - 1][0]));
+                return keys[i - 1][1] + (keys[i][1] - keys[i - 1][1]) * t;
+            }
+        }
+        return 0;
     }
 
     private static void sound(ServerLevel level, SoundEvent sound, float volume, float pitch) {

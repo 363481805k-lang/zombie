@@ -24,7 +24,7 @@ import net.neoforged.neoforge.event.tick.ServerTickEvent;
 public class ZombiePetalSpread {
     private static final int RADIUS = 500;
     private static final int DEPTH = 16;       // how far below the ground it reaches
-    private static final int ARENA = 17;       // the arena itself is left alone
+    private static final int ARENA = 28;       // the arena itself is left alone
     private static final long BUDGET = 10_000_000L; // nanoseconds of work per tick
 
     private final LinkedHashSet<Long> waiting = new LinkedHashSet<>();

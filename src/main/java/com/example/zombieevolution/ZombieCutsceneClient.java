@@ -33,6 +33,12 @@ public class ZombieCutsceneClient {
     private static ZombieCutscene.Start fight; // what the music belongs to
     private static int musicTime;
 
+    // How far through the dig the Titan is: under 1 digging, over 1 roaring, -1 when not in a cutscene
+    static float emerge(int entityId, float partial) {
+        if (scene == null || scene.bossId() != entityId) return -1;
+        return Math.max(0, (time + partial - ZombieCutscene.DIG) / (ZombieCutscene.RISEN - ZombieCutscene.DIG));
+    }
+
     static void init() {
         NeoForge.EVENT_BUS.addListener(ZombieCutsceneClient::musicTick);
         NeoForge.EVENT_BUS.addListener(ZombieCutsceneClient::tick);
@@ -125,15 +131,16 @@ public class ZombieCutsceneClient {
             closeUp(mc);
         } else if (time < ZombieCutscene.DIG) { // high outside view, drifting slowly
             float t = (time - ZombieCutscene.WIDE) / (float) (ZombieCutscene.DIG - ZombieCutscene.WIDE);
-            aim(middle.add(15 - 3 * t, 18, 16), middle.add(6, 1, 0), time == ZombieCutscene.WIDE);
+            aim(middle.add(20 - 4 * t, 24, 14), middle.add(0, 1, 0), time == ZombieCutscene.WIDE);
         } else { // circle the Titan and tilt up with it
             float t = Mth.clamp((time - ZombieCutscene.DIG)
                     / (float) (ZombieCutscene.RISEN - ZombieCutscene.DIG), 0, 1);
             double angle = Math.toRadians(35 + 60 * t);
+            Vec3 spot = middle.add(-ZombieCutscene.BACK, 0, 0); // where the Titan comes up
             Entity titan = mc.level.getEntity(scene.bossId());
             double bossY = titan != null ? titan.getY() : middle.y - ZombieCutscene.DEPTH * (1 - t);
-            aim(middle.add(Math.cos(angle) * 10, 1.2 + 3 * t, Math.sin(angle) * 10),
-                    new Vec3(middle.x, Math.max(middle.y + 0.3, bossY + 3.5), middle.z),
+            aim(spot.add(Math.cos(angle) * 15, 1.5 + 3.5 * t, Math.sin(angle) * 15),
+                    new Vec3(spot.x, Math.max(middle.y + 0.5, bossY + 3.5), spot.z),
                     time == ZombieCutscene.DIG);
         }
         if (mc.getCameraEntity() != camera) mc.setCameraEntity(camera);

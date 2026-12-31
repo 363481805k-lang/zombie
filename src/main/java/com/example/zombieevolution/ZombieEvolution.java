@@ -55,6 +55,7 @@ public class ZombieEvolution {
     public ZombieEvolution(net.neoforged.bus.api.IEventBus modBus) {
         ZombieBlocks.register(modBus);
         ZombieCutscene.register(modBus);
+        ZombieBossAttacks.register(modBus);
         NeoForge.EVENT_BUS.addListener(this::onEntityTick);
         NeoForge.EVENT_BUS.addListener(this::onClimb);
         new ZombieBoss();

@@ -2,7 +2,7 @@ plugins {
     id 'java-library'
     id 'net.neoforged.moddev' version '2.0.78'
 }
-version = '3.10.0'
+version = '3.14.0'
 group = 'com.example.zombieevolution'
 java.toolchain.languageVersion = JavaLanguageVersion.of(21)
 neoForge {
@@ -17,3 +17,24 @@ repositories {
 dependencies {
     compileOnly 'de.maxhenkel.voicechat:voicechat-api:2.6.0'
 }
+
+// Block models, blockstates, item models and loot tables live in resources-bundle.json
+// (to keep the file count low). This writes them back out as normal files during the build.
+def unpackBundle = tasks.register('unpackBundle') {
+    def bundle = file('resources-bundle.json')
+    def output = layout.buildDirectory.dir('generated/bundle')
+    inputs.file(bundle)
+    outputs.dir(output)
+    doLast {
+        def root = output.get().asFile
+        root.deleteDir()
+        new groovy.json.JsonSlurper().parse(bundle, 'UTF-8').each { path, content ->
+            def target = new File(root, path)
+            target.parentFile.mkdirs()
+            target.setText(groovy.json.JsonOutput.toJson(content), 'UTF-8')
+        }
+    }
+}
+sourceSets.main.resources.srcDir(unpackBundle)
+// If old copies of those files are still around, the bundled ones replace them
+tasks.named('processResources') { duplicatesStrategy = DuplicatesStrategy.INCLUDE }
