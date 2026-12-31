@@ -5,6 +5,7 @@ import java.util.List;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.particles.BlockParticleOption;
+import net.minecraft.core.particles.ParticleOptions;
 import net.minecraft.core.particles.ParticleTypes;
 import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.network.chat.Component;
@@ -19,6 +20,7 @@ import net.minecraft.sounds.SoundEvents;
 import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.minecraft.world.entity.monster.Zombie;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.phys.Vec3;
@@ -29,30 +31,42 @@ import net.neoforged.neoforge.event.tick.ServerTickEvent;
 import net.neoforged.neoforge.network.PacketDistributor;
 import net.neoforged.neoforge.network.event.RegisterPayloadHandlersEvent;
 
-// The Titan's two attacks: trapping vines, and zombies that dig up out of the ground (20 ticks = 1 second)
+// The Titan's attacks and how they change as he gets hurt (20 ticks = 1 second)
 public class ZombieBossAttacks {
-    static final int LAUNCH = 0, TRAP = 1, RELEASE = 2;
-    static final int WINDUP = 24;            // time to step out of the marked circle
-    static final int HOLD = 80;              // how long the vines hold you
-    private static final int VINE_EVERY = 180;
-    private static final float VINE_DAMAGE = 2; // once a second while trapped
-    private static final int ESCAPE_TAPS = 6;   // sneak presses to tear free early
-    private static final double VINE_RANGE = 28;
+    // Kinds of vine attack
+    static final int SNARE = 0, WALL = 1, HANDS = 2, TENDRIL = 3, SUMMON = 4;
+    // Stages of one attack
+    static final int WARN = 0, DRAG = 1, HOLD = 2, RELEASE = 3;
 
-    private static final int SUMMON_EVERY = 400;
+    static final int DRAG_TICKS = 10;        // wall: how fast you hit it
+    static final int HANDS_DRAG = 24;        // hands: time spent being hauled to the thorns
+    private static final int ATTACK_EVERY = 80;
+    private static final int SNARE_HOLD = 80, WALL_HOLD = 100, THORN_HOLD = 70;
+    private static final int SNEAK_TAPS = 6, JUMP_TAPS = 5;
+    private static final double RANGE = 32;
+
+    private static final int SUMMON_EVERY = 360;
     private static final int SUMMON_COUNT = 4;
     private static final int MAX_MINIONS = 8;
     private static final int RISE = 60;
     private static final double DEPTH = 2.1;
     private static final String MINION = "bloomMinion", RISING = "bloomMinionFloor";
 
-    public record Vine(int boss, int player, int state, double x, double y, double z) implements CustomPacketPayload {
+    public record Vine(int boss, int player, int code, double x, double y, double z) implements CustomPacketPayload {
         static final Type<Vine> TYPE = new Type<>(
                 ResourceLocation.fromNamespaceAndPath(ZombieEvolution.MODID, "vine"));
         static final StreamCodec<RegistryFriendlyByteBuf, Vine> CODEC = StreamCodec.composite(
                 ByteBufCodecs.VAR_INT, Vine::boss, ByteBufCodecs.VAR_INT, Vine::player,
-                ByteBufCodecs.VAR_INT, Vine::state, ByteBufCodecs.DOUBLE, Vine::x,
+                ByteBufCodecs.VAR_INT, Vine::code, ByteBufCodecs.DOUBLE, Vine::x,
                 ByteBufCodecs.DOUBLE, Vine::y, ByteBufCodecs.DOUBLE, Vine::z, Vine::new);
+
+        int kind() {
+            return code / 10;
+        }
+
+        int stage() {
+            return code % 10;
+        }
 
         @Override
         public Type<Vine> type() {
@@ -60,20 +74,41 @@ public class ZombieBossAttacks {
         }
     }
 
+    // Sent by the player's game each time they press jump while caught
+    public record Struggle() implements CustomPacketPayload {
+        static final Type<Struggle> TYPE = new Type<>(
+                ResourceLocation.fromNamespaceAndPath(ZombieEvolution.MODID, "struggle"));
+        static final StreamCodec<RegistryFriendlyByteBuf, Struggle> CODEC = StreamCodec.unit(new Struggle());
+
+        @Override
+        public Type<Struggle> type() {
+            return TYPE;
+        }
+    }
+
     private static final class Lash {
         Zombie boss;
         ServerPlayer player;
-        Vec3 spot;
-        int age, taps;
-        boolean trapped, sneaking;
+        int kind, stage, age, taps, windup;
+        Vec3 spot; // where it strikes, or where it takes you
+        boolean sneaking;
     }
 
-    private static final List<Lash> lashes = new ArrayList<>();
+    private static final List<Lash> lashes = new ArrayList<>(); // at most one per player
     private static final List<Zombie> rising = new ArrayList<>();
 
     static void register(IEventBus modBus) {
-        modBus.addListener((RegisterPayloadHandlersEvent event) -> event.registrar("1").playToClient(
-                Vine.TYPE, Vine.CODEC, (payload, context) -> ZombieVineRenderer.receive(payload)));
+        modBus.addListener((RegisterPayloadHandlersEvent event) -> {
+            var registrar = event.registrar("2");
+            registrar.playToClient(Vine.TYPE, Vine.CODEC,
+                    (payload, context) -> ZombieVineRenderer.receive(payload));
+            registrar.playToServer(Struggle.TYPE, Struggle.CODEC, (payload, context) -> {
+                for (Lash lash : lashes) {
+                    if (lash.player == context.player() && lash.stage != WARN
+                            && (lash.kind == WALL || lash.kind == HANDS)) lash.taps++;
+                }
+            });
+        });
         NeoForge.EVENT_BUS.addListener(ZombieBossAttacks::bossTick);
         NeoForge.EVENT_BUS.addListener(ZombieBossAttacks::serverTick);
         NeoForge.EVENT_BUS.addListener((net.neoforged.neoforge.event.server.ServerStoppedEvent event) -> {
@@ -87,43 +122,156 @@ public class ZombieBossAttacks {
         // A minion that was still digging when the game closed pops straight up
         if (zombie.getPersistentData().contains(RISING) && !rising.contains(zombie)) surface(zombie);
         // NoAi means the cutscene is still playing
-        if (!ZombieBoss.isBoss(zombie) || !zombie.isAlive() || zombie.isNoAi() || zombie.tickCount % 20 != 0) return;
+        if (!ZombieBoss.isBoss(zombie) || !zombie.isAlive() || zombie.isNoAi()) return;
 
+        temper(level, zombie);
+        if (zombie.tickCount % 2 != 0) return;
         List<ServerPlayer> targets = level.players().stream()
-                .filter(p -> fair(p) && p.distanceTo(zombie) < VINE_RANGE).toList();
+                .filter(p -> fair(p) && p.distanceTo(zombie) < RANGE).toList();
         if (targets.isEmpty()) return;
+
         long now = level.getGameTime();
         var data = zombie.getPersistentData();
-        if (!data.contains("bloomNextVine")) {
-            data.putLong("bloomNextVine", now + 80);
+        if (!data.contains("bloomNextAttack")) {
+            data.putLong("bloomNextAttack", now + 40);
             data.putLong("bloomNextSummon", now + 200);
         }
-        if (now >= data.getLong("bloomNextVine")) {
-            data.putLong("bloomNextVine", now + VINE_EVERY);
-            for (ServerPlayer player : targets.stream().limit(3).toList()) launch(level, zombie, player);
+        float delay = ZombiePhase.delay(zombie);
+        if (now >= data.getLong("bloomNextAttack")) {
+            data.putLong("bloomNextAttack", now + Math.max(30, Math.round(ATTACK_EVERY * delay)));
+            attack(level, zombie, targets);
         }
-        if (now >= data.getLong("bloomNextSummon")) {
-            data.putLong("bloomNextSummon", now + SUMMON_EVERY);
+        if (now >= data.getLong("bloomNextSummon") && !ZombiePhase.exhausted(zombie)) {
+            data.putLong("bloomNextSummon", now + Math.round(SUMMON_EVERY * delay));
             summon(level, zombie, targets);
         }
+    }
+
+    // Speed, strength, roars and embers for the current health
+    private static void temper(ServerLevel level, Zombie boss) {
+        var data = boss.getPersistentData();
+        if (boss.tickCount % 10 == 0) {
+            boss.getAttribute(Attributes.MOVEMENT_SPEED).setBaseValue(ZombiePhase.speed(boss));
+            boss.getAttribute(Attributes.ATTACK_DAMAGE).setBaseValue(14 * ZombiePhase.damage(boss));
+
+            // Each threshold is announced once
+            int mood = ZombiePhase.exhausted(boss) ? 13 : ZombiePhase.frenzied(boss) ? 12
+                    : ZombiePhase.burnt(boss) ? 11 : ZombiePhase.anger(boss);
+            int before = data.getInt("bloomMood");
+            if (mood > before) { // health only goes down, so this only counts up
+                data.putInt("bloomMood", mood);
+                String text = mood == 13 ? "The Titan is crumbling! Finish him!"
+                        : mood == 12 ? "THE BLOOM TITAN IS IN A FRENZY!"
+                        : mood == 11 ? "The Titan's body splits and burns!"
+                        : "The Titan grows angrier...";
+                for (ServerPlayer player : level.players()) {
+                    if (player.distanceTo(boss) < 64) player.displayClientMessage(Component.literal(text), false);
+                }
+                sound(level, boss.position(), mood == 13 ? SoundEvents.RAVAGER_DEATH : SoundEvents.RAVAGER_ROAR,
+                        4.0F, mood >= 11 ? 0.5F : 0.8F);
+                burst(level, mood == 13 ? ParticleTypes.LARGE_SMOKE : ParticleTypes.FLAME,
+                        boss.position().add(0, 3, 0), 80, 1.2);
+            }
+        }
+        if (boss.tickCount % 4 != 0) return;
+        Vec3 chest = boss.position().add(0, 3.5, 0);
+        if (ZombiePhase.exhausted(boss)) {
+            burst(level, ParticleTypes.LARGE_SMOKE, chest, 3, 1.0);
+        } else if (ZombiePhase.burnt(boss)) {
+            burst(level, ParticleTypes.FLAME, chest, ZombiePhase.frenzied(boss) ? 8 : 3, 1.0);
+            burst(level, ParticleTypes.SMOKE, chest, 4, 1.3);
+        }
+    }
+
+    private static void burst(ServerLevel level, ParticleOptions type, Vec3 at, int count, double spread) {
+        level.sendParticles(type, at.x, at.y, at.z, count, spread, spread * 1.5, spread, 0.02);
     }
 
     private static boolean fair(ServerPlayer player) {
         return player.isAlive() && !player.isCreative() && !player.isSpectator();
     }
 
-    private static void launch(ServerLevel level, Zombie boss, ServerPlayer player) {
-        Lash lash = new Lash();
-        lash.boss = boss;
-        lash.player = player;
-        lash.spot = player.position();
-        lashes.add(lash);
-        send(lash, LAUNCH);
-        sound(level, boss.position(), SoundEvents.EVOKER_PREPARE_ATTACK, 2.0F, 0.6F);
+    // Picks an attack, never the same one twice in a row, for up to three players who are free
+    private static void attack(ServerLevel level, Zombie boss, List<ServerPlayer> targets) {
+        var data = boss.getPersistentData();
+        int started = 0;
+        int kind = (data.getInt("bloomLastKind") + 1 + level.random.nextInt(3)) % 4;
+        for (ServerPlayer player : targets) {
+            if (started >= 3) break;
+            if (lashes.stream().anyMatch(l -> l.player == player)) continue;
+            Lash lash = new Lash();
+            lash.boss = boss;
+            lash.player = player;
+            lash.kind = kind;
+            lash.spot = player.position();
+            if (kind == WALL) {
+                lash.spot = wall(level, player);
+                if (lash.spot == null) { // nothing to slam into out here
+                    lash.kind = SNARE;
+                    lash.spot = player.position();
+                }
+            }
+            lash.windup = ZombiePhase.windup(boss, lash.kind == TENDRIL ? 20 : 24);
+            lashes.add(lash);
+            boss.getLookControl().setLookAt(player, 90, 90);
+            if (started == 0) { // turn the whole body to whoever he is going for
+                float yaw = (float) Math.toDegrees(Math.atan2(boss.getX() - player.getX(), player.getZ() - boss.getZ()));
+                boss.setYRot(yaw);
+                boss.setYBodyRot(yaw);
+                boss.setYHeadRot(yaw);
+            }
+            send(lash);
+            started++;
+        }
+        if (started > 0) {
+            data.putInt("bloomLastKind", kind);
+            sound(level, boss.position(), SoundEvents.EVOKER_PREPARE_ATTACK, 2.0F, 0.6F);
+        }
     }
 
-    private static void send(Lash lash, int state) {
-        Vine packet = new Vine(lash.boss.getId(), lash.player.getId(), state,
+    // The closest wall around a player: where they would be pinned against it
+    private static Vec3 wall(ServerLevel level, ServerPlayer player) {
+        Vec3 best = null;
+        double nearest = 27;
+        for (int i = 0; i < 16; i++) {
+            double angle = i * Math.PI / 8;
+            double dx = Math.cos(angle), dz = Math.sin(angle);
+            for (double d = 1; d < nearest; d += 0.25) {
+                BlockPos low = BlockPos.containing(player.getX() + dx * d, player.getY() + 0.5,
+                        player.getZ() + dz * d);
+                if (!solid(level, low)) continue;
+                if (solid(level, low.above())) { // tall enough to count as a wall
+                    nearest = d;
+                    double stop = Math.max(0, d - 0.45);
+                    best = player.position().add(dx * stop, 0, dz * stop);
+                }
+                break;
+            }
+        }
+        return best;
+    }
+
+    private static boolean solid(ServerLevel level, BlockPos pos) {
+        return !level.getBlockState(pos).getCollisionShape(level, pos).isEmpty();
+    }
+
+    // Somewhere open, a few blocks away, for the thorn patch
+    private static Vec3 thorns(ServerLevel level, ServerPlayer player) {
+        for (int tries = 0; tries < 20; tries++) {
+            double angle = level.random.nextDouble() * Math.PI * 2;
+            Vec3 end = player.position().add(Math.cos(angle) * 6, 0, Math.sin(angle) * 6);
+            boolean clear = true;
+            for (int step = 1; step <= 6 && clear; step++) {
+                BlockPos pos = BlockPos.containing(player.position().lerp(end, step / 6.0).add(0, 0.5, 0));
+                clear = !solid(level, pos) && !solid(level, pos.above()) && solid(level, pos.below());
+            }
+            if (clear) return end;
+        }
+        return player.position(); // boxed in: the thorns grow right here
+    }
+
+    private static void send(Lash lash) {
+        Vine packet = new Vine(lash.boss.getId(), lash.player.getId(), lash.kind * 10 + lash.stage,
                 lash.spot.x, lash.spot.y, lash.spot.z);
         PacketDistributor.sendToPlayersTrackingEntity(lash.boss, packet);
     }
@@ -132,7 +280,8 @@ public class ZombieBossAttacks {
         for (var it = lashes.iterator(); it.hasNext();) {
             Lash lash = it.next();
             if (!tickLash(lash)) {
-                send(lash, RELEASE);
+                lash.stage = RELEASE;
+                send(lash);
                 it.remove();
             }
         }
@@ -146,56 +295,132 @@ public class ZombieBossAttacks {
         }
     }
 
-    // False once the vine is finished
+    private static void next(Lash lash, int stage) {
+        lash.stage = stage;
+        lash.age = 0;
+        send(lash);
+    }
+
+    private static void hurt(ServerLevel level, Lash lash, float amount) {
+        lash.player.hurt(level.damageSources().indirectMagic(lash.boss, lash.boss),
+                amount * ZombiePhase.damage(lash.boss));
+    }
+
+    // False once the attack is finished
     private static boolean tickLash(Lash lash) {
         ServerPlayer player = lash.player;
         if (!lash.boss.isAlive() || lash.boss.isRemoved() || !fair(player) || player.hasDisconnected()
                 || player.level() != lash.boss.level()) return false;
         ServerLevel level = player.serverLevel();
         lash.age++;
-        Vec3 spot = lash.spot;
+        // He plants his feet while his claws are in the ground
+        if (lash.stage == WARN && lash.kind == HANDS) lash.boss.getNavigation().stop();
+        if (lash.stage == WARN) return warn(level, lash);
 
-        if (!lash.trapped) {
-            if (lash.age % 4 == 0) { // warning ring
-                for (int i = 0; i < 14; i++) {
-                    double a = i * Math.PI / 7;
-                    level.sendParticles(ParticleTypes.HAPPY_VILLAGER, spot.x + Math.cos(a) * 1.4, spot.y + 0.15,
-                            spot.z + Math.sin(a) * 1.4, 1, 0, 0, 0, 0);
+        if (lash.stage == DRAG) {
+            int length = lash.kind == WALL ? DRAG_TICKS : HANDS_DRAG;
+            if (lash.age % 4 == 0) sound(level, player.position(), SoundEvents.ROOTED_DIRT_BREAK, 1.0F, 1.2F);
+            if (lash.age >= length) {
+                if (player.position().distanceToSqr(lash.spot) > 1) {
+                    player.teleportTo(lash.spot.x, lash.spot.y, lash.spot.z);
                 }
+                if (lash.kind == WALL) { // slam
+                    hurt(level, lash, 6);
+                    sound(level, lash.spot, SoundEvents.IRON_GOLEM_ATTACK, 3.0F, 0.6F);
+                    burst(level, ParticleTypes.CRIT, lash.spot.add(0, 1, 0), 40, 0.4);
+                }
+                next(lash, HOLD);
             }
-            if (lash.age < WINDUP) return true;
-            sound(level, spot, SoundEvents.ROOTED_DIRT_BREAK, 2.0F, 0.6F);
-            level.sendParticles(new BlockParticleOption(ParticleTypes.BLOCK, Blocks.ROOTED_DIRT.defaultBlockState()),
-                    spot.x, spot.y + 0.2, spot.z, 60, 0.7, 0.3, 0.7, 0.2);
-            double dx = player.getX() - spot.x, dz = player.getZ() - spot.z;
-            if (dx * dx + dz * dz > 1.5 * 1.5 || Math.abs(player.getY() - spot.y) > 2.5) return false; // dodged
-            player.stopRiding();
-            lash.trapped = true;
-            lash.spot = player.position();
-            lash.age = 0;
-            lash.sneaking = player.isShiftKeyDown();
-            send(lash, TRAP);
-            return true;
+        } else {
+            double dx = player.getX() - lash.spot.x, dz = player.getZ() - lash.spot.z;
+            if (dx * dx + dz * dz > 0.36) player.teleportTo(lash.spot.x, player.getY(), lash.spot.z);
         }
 
-        // Held in place: falling is allowed, moving sideways is not
-        double dx = player.getX() - spot.x, dz = player.getZ() - spot.z;
-        if (dx * dx + dz * dz > 0.36) player.teleportTo(spot.x, player.getY(), spot.z);
-        if (player.isShiftKeyDown() && !lash.sneaking) lash.taps++;
-        lash.sneaking = player.isShiftKeyDown();
-        player.displayClientMessage(Component.literal(
-                "Vines! Tap sneak to tear free (" + Math.min(lash.taps, ESCAPE_TAPS) + "/" + ESCAPE_TAPS + ")"), true);
-        if (lash.age % 20 == 1) {
-            player.hurt(level.damageSources().indirectMagic(lash.boss, lash.boss), VINE_DAMAGE);
-            sound(level, spot, SoundEvents.SWEET_BERRY_BUSH_BREAK, 1.5F, 0.6F);
+        if (lash.kind == SNARE) {
+            if (player.isShiftKeyDown() && !lash.sneaking) lash.taps++;
+            lash.sneaking = player.isShiftKeyDown();
         }
-        return lash.age < HOLD && lash.taps < ESCAPE_TAPS;
+        int needed = lash.kind == SNARE ? SNEAK_TAPS : JUMP_TAPS;
+        String key = lash.kind == SNARE ? "Tap SNEAK" : "Spam SPACE";
+        player.displayClientMessage(Component.literal(
+                key + " to break free! (" + Math.min(lash.taps, needed) + "/" + needed + ")"), true);
+        if (lash.taps >= needed) return false;
+        if (lash.stage != HOLD) return true;
+
+        if (lash.kind == HANDS) { // the thorns are the deadly part
+            if (lash.age % 10 == 1) {
+                hurt(level, lash, 3);
+                sound(level, lash.spot, SoundEvents.THORNS_HIT, 1.5F, 0.7F);
+            }
+            return lash.age < THORN_HOLD;
+        }
+        if (lash.age % 20 == 10) {
+            hurt(level, lash, 2);
+            sound(level, lash.spot, SoundEvents.SWEET_BERRY_BUSH_BREAK, 1.5F, 0.6F);
+        }
+        return lash.age < (lash.kind == WALL ? WALL_HOLD : SNARE_HOLD);
+    }
+
+    // The warning: step away before it lands
+    private static boolean warn(ServerLevel level, Lash lash) {
+        ServerPlayer player = lash.player;
+        // The wall vine reaches for wherever you were when it started moving in
+        Vec3 aim = lash.spot;
+        if (lash.kind == WALL) {
+            var data = player.getPersistentData();
+            if (lash.age == lash.windup / 2) {
+                data.putDouble("bloomAimX", player.getX());
+                data.putDouble("bloomAimZ", player.getZ());
+            }
+            aim = lash.age < lash.windup / 2 ? player.position()
+                    : new Vec3(data.getDouble("bloomAimX"), player.getY(), data.getDouble("bloomAimZ"));
+        }
+        if (lash.age % 3 == 0) {
+            ParticleOptions mark = lash.kind == TENDRIL ? ParticleTypes.FLAME : ParticleTypes.HAPPY_VILLAGER;
+            for (int i = 0; i < 14; i++) {
+                double a = i * Math.PI / 7;
+                level.sendParticles(mark, aim.x + Math.cos(a) * 1.4, aim.y + 0.15, aim.z + Math.sin(a) * 1.4,
+                        1, 0, 0, 0, 0);
+            }
+        }
+        if (lash.age < lash.windup) return true;
+
+        sound(level, aim, SoundEvents.EVOKER_FANGS_ATTACK, 2.0F, 0.6F);
+        level.sendParticles(new BlockParticleOption(ParticleTypes.BLOCK, Blocks.ROOTED_DIRT.defaultBlockState()),
+                aim.x, aim.y + 0.2, aim.z, 60, 0.7, 0.3, 0.7, 0.2);
+        double dx = player.getX() - aim.x, dz = player.getZ() - aim.z;
+        if (dx * dx + dz * dz > 1.5 * 1.5 || Math.abs(player.getY() - aim.y) > 2.5) return false; // dodged
+
+        if (lash.kind == TENDRIL) { // one heavy stab that throws you back
+            hurt(level, lash, 7);
+            Vec3 away = player.position().subtract(lash.boss.position()).multiply(1, 0, 1).normalize();
+            player.push(away.x * 1.3, 0.55, away.z * 1.3);
+            player.hurtMarked = true;
+            return false;
+        }
+        if (lash.kind == WALL) { // measure again from where you were caught
+            lash.spot = wall(level, player);
+            if (lash.spot == null) return false;
+        }
+        player.stopRiding();
+        lash.sneaking = player.isShiftKeyDown();
+        if (lash.kind == SNARE) {
+            lash.spot = player.position();
+            next(lash, HOLD);
+        } else {
+            if (lash.kind == HANDS) lash.spot = thorns(level, player);
+            next(lash, DRAG);
+        }
+        return true;
     }
 
     private static void summon(ServerLevel level, Zombie boss, List<ServerPlayer> targets) {
         int alive = level.getEntitiesOfClass(Zombie.class, boss.getBoundingBox().inflate(40),
                 z -> z.isAlive() && z.getPersistentData().getBoolean(MINION)).size();
         int wanted = Math.min(SUMMON_COUNT, MAX_MINIONS - alive);
+        if (wanted > 0) { // raises his arms to call them
+            PacketDistributor.sendToPlayersTrackingEntity(boss, new Vine(boss.getId(), -1, SUMMON * 10, 0, 0, 0));
+        }
         for (int tries = 0; wanted > 0 && tries < 40; tries++) {
             ServerPlayer near = targets.get(level.random.nextInt(targets.size()));
             double angle = level.random.nextDouble() * Math.PI * 2;

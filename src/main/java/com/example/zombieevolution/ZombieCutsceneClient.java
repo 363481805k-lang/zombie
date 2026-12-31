@@ -3,6 +3,7 @@ package com.example.zombieevolution;
 import net.minecraft.client.CameraType;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.core.particles.ParticleTypes;
 import net.minecraft.client.resources.sounds.SimpleSoundInstance;
 import net.minecraft.client.resources.sounds.SoundInstance;
 import net.minecraft.resources.ResourceLocation;
@@ -39,6 +40,37 @@ public class ZombieCutsceneClient {
         return Math.max(0, (time + partial - ZombieCutscene.DIG) / (ZombieCutscene.RISEN - ZombieCutscene.DIG));
     }
 
+    // Where the Titan is coming up, or null outside that part of the cutscene
+    static Vec3 riseSpot() {
+        if (scene == null || time < ZombieCutscene.DIG) return null;
+        return Vec3.atBottomCenterOf(scene.center()).add(-ZombieCutscene.BACK, 0, 0);
+    }
+
+    static int time() {
+        return time;
+    }
+
+    // Camera shake, petals and dirt timed to his climb
+    private static void effects(Minecraft mc) {
+        Vec3 spot = riseSpot();
+        if (spot == null) return;
+        int length = ZombieCutscene.RISEN - ZombieCutscene.DIG;
+        for (double burst : new double[] {0.08, 0.2, 0.45, 0.72}) {
+            if (time == ZombieCutscene.DIG + (int) (length * burst)) ZombieBossAnimation.shake(1.5F);
+        }
+        int roar = ZombieCutscene.RISEN + 6;
+        if (time >= roar && time < roar + 14) ZombieBossAnimation.shake(2.2F);
+        if (time == roar) {
+            var random = mc.level.random;
+            for (int i = 0; i < 260; i++) {
+                double a = random.nextDouble() * Math.PI * 2, speed = 0.2 + random.nextDouble() * 0.5;
+                mc.level.addParticle(ParticleTypes.CHERRY_LEAVES, spot.x + Math.cos(a) * random.nextDouble() * 4,
+                        spot.y + 2 + random.nextDouble() * 6, spot.z + Math.sin(a) * random.nextDouble() * 4,
+                        Math.cos(a) * speed, 0.1, Math.sin(a) * speed);
+            }
+        }
+    }
+
     static void init() {
         NeoForge.EVENT_BUS.addListener(ZombieCutsceneClient::musicTick);
         NeoForge.EVENT_BUS.addListener(ZombieCutsceneClient::tick);
@@ -69,6 +101,7 @@ public class ZombieCutsceneClient {
     private static void stop() {
         if (scene == null) return;
         Minecraft mc = Minecraft.getInstance();
+        ZombieBossAnimation.play(scene.bossId(), ZombieBossAnimation.COIL, 0);
         scene = null;
         camera = null;
         mc.options.hideGui = oldHideGui;
@@ -113,6 +146,7 @@ public class ZombieCutsceneClient {
             return;
         }
         time++;
+        effects(mc);
         mc.options.hideGui = true;
         mc.options.setCameraType(CameraType.FIRST_PERSON);
         player.setSprinting(false);
@@ -132,16 +166,25 @@ public class ZombieCutsceneClient {
         } else if (time < ZombieCutscene.DIG) { // high outside view, drifting slowly
             float t = (time - ZombieCutscene.WIDE) / (float) (ZombieCutscene.DIG - ZombieCutscene.WIDE);
             aim(middle.add(20 - 4 * t, 24, 14), middle.add(0, 1, 0), time == ZombieCutscene.WIDE);
-        } else { // circle the Titan and tilt up with it
-            float t = Mth.clamp((time - ZombieCutscene.DIG)
-                    / (float) (ZombieCutscene.RISEN - ZombieCutscene.DIG), 0, 1);
-            double angle = Math.toRadians(35 + 60 * t);
+        } else {
             Vec3 spot = middle.add(-ZombieCutscene.BACK, 0, 0); // where the Titan comes up
             Entity titan = mc.level.getEntity(scene.bossId());
-            double bossY = titan != null ? titan.getY() : middle.y - ZombieCutscene.DEPTH * (1 - t);
-            aim(spot.add(Math.cos(angle) * 15, 1.5 + 3.5 * t, Math.sin(angle) * 15),
-                    new Vec3(spot.x, Math.max(middle.y + 0.5, bossY + 3.5), spot.z),
-                    time == ZombieCutscene.DIG);
+            int hands = ZombieCutscene.DIG + 34, face = ZombieCutscene.RISEN - 4;
+            if (time < hands) { // down in the dirt as the first claw punches out
+                double t = (time - ZombieCutscene.DIG) / 34.0;
+                aim(spot.add(7 - t * 1.5, 0.7, 3.5 - t), spot.add(0, 1.6 + t, 0), time == ZombieCutscene.DIG);
+            } else if (time < face) { // circle him and tilt up as he climbs
+                float t = (time - hands) / (float) (face - hands);
+                double angle = Math.toRadians(-55 + 110 * t);
+                double bossY = titan != null ? titan.getY() : middle.y - ZombieCutscene.DEPTH * (1 - t);
+                aim(spot.add(Math.cos(angle) * 14, 1.2 + 4 * t, Math.sin(angle) * 14),
+                        new Vec3(spot.x, Math.max(middle.y + 1, bossY + 3.5), spot.z), time == hands);
+            } else { // low in front of him: push in on the rose as it opens, then pull back fast
+                double in = Mth.clamp((time - face) / 12.0, 0, 1);
+                double back = Mth.clamp((time - ZombieCutscene.RISEN - 6) / 6.0, 0, 1);
+                aim(spot.add(9 - 3 * in + 7 * back, 2.2 - back * 0.6, 1.8), spot.add(0, 4.4 - back * 0.8, 0),
+                        time == face);
+            }
         }
         if (mc.getCameraEntity() != camera) mc.setCameraEntity(camera);
     }

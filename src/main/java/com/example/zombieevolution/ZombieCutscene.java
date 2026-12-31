@@ -170,7 +170,20 @@ public class ZombieCutscene {
             }
             if (time % 30 == 0) sound(level, SoundEvents.ZOMBIE_AMBIENT, 3.0F, 0.5F);
         }
-        if (time == RISEN) sound(level, SoundEvents.RAVAGER_ROAR, 4.0F, 0.6F);
+        if (time == RISEN - 20) sound(level, SoundEvents.WARDEN_HEARTBEAT, 4.0F, 0.5F); // the hush first
+        if (time == RISEN + 6) {
+            sound(level, SoundEvents.RAVAGER_ROAR, 4.0F, 0.6F);
+            sound(level, SoundEvents.WARDEN_ROAR, 4.0F, 0.8F);
+        }
+        if (time >= RISEN + 6 && time < RISEN + 20) { // a shockwave of earth rolls outward
+            var dirt = new BlockParticleOption(ParticleTypes.BLOCK, Blocks.ROOTED_DIRT.defaultBlockState());
+            double ring = (time - RISEN - 5) * 1.1;
+            for (int i = 0; i < 40; i++) {
+                double angle = i * Math.PI / 20;
+                level.sendParticles(dirt, x + Math.cos(angle) * ring, y + 0.2, z + Math.sin(angle) * ring,
+                        3, 0.2, 0.3, 0.2, 0.1);
+            }
+        }
         if (time <= RISEN) return;
 
         // Stare the player down until the drop, then leap

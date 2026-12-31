@@ -170,6 +170,8 @@ public class ZombieBoss {
         } else {
             event.setCanceled(true);
         }
+        // In his last 10% he is falling apart and takes double damage
+        if (!event.isCanceled() && ZombiePhase.exhausted(boss)) event.setAmount(event.getAmount() * 2);
     }
 
     private static boolean enchanted(Zombie boss, net.minecraft.world.item.ItemStack weapon,
@@ -345,7 +347,7 @@ public class ZombieBoss {
                 SIZE - 1, AttributeModifier.Operation.ADD_VALUE)); // 6 blocks tall
         boss.getAttribute(Attributes.MAX_HEALTH).setBaseValue(1000);
         boss.getAttribute(Attributes.ATTACK_DAMAGE).setBaseValue(14);
-        boss.getAttribute(Attributes.MOVEMENT_SPEED).setBaseValue(0.27);
+        boss.getAttribute(Attributes.MOVEMENT_SPEED).setBaseValue(0.32);
         boss.getAttribute(Attributes.FOLLOW_RANGE).setBaseValue(48);
         boss.getAttribute(Attributes.KNOCKBACK_RESISTANCE).setBaseValue(1);
         boss.setHealth(1000);

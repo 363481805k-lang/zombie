@@ -238,13 +238,35 @@ public class BloomTitanModel {
         pose.scale(-1, -1, 1);
         pose.translate(0, -1.501F, 0);
         int overlay = LivingEntityRenderer.getOverlayCoords(titan, 0);
+        // Darker with every 5% lost. At 35% he swaps to the charred, torn textures
+        int burn = ZombiePhase.burn(titan);
+        boolean burnt = ZombiePhase.burnt(titan);
+        float shade = burnt ? 1 - (burn - 13) * 0.035F : 1 - burn * 0.032F;
+        int tint = color(shade, shade * (burnt ? 0.92F : 0.9F), shade * (burnt ? 0.9F : 0.84F));
+        String folder = burnt ? "textures/boss/burnt/" : "textures/boss/";
+        // Glowing cracks appear and brighten, then die down in the last 10%
+        float heat = ZombiePhase.exhausted(titan) ? 0.2F : Math.max(0, (burn - 3) / 14.0F);
+        if (ZombiePhase.frenzied(titan)) heat = 0.8F + Mth.sin((titan.tickCount + partial) * 0.5F) * 0.2F;
+        int ember = color(Math.min(1, heat), Math.min(1, heat), Math.min(1, heat));
         for (int i = 0; i < roots.length; i++) {
             animate(roots[i], titan, partial);
+            boolean glows = MATERIALS[i].equals("heart") || MATERIALS[i].equals("pollen");
             roots[i].render(pose, buffers.getBuffer(RenderType.entityCutoutNoCull(ResourceLocation.fromNamespaceAndPath(
-                    ZombieEvolution.MODID, "textures/boss/" + MATERIALS[i] + ".png"))),
-                    MATERIALS[i].equals("heart") || MATERIALS[i].equals("pollen") ? net.minecraft.client.renderer.LightTexture.FULL_BRIGHT : light, overlay);
+                    ZombieEvolution.MODID, folder + MATERIALS[i] + ".png"))),
+                    glows ? net.minecraft.client.renderer.LightTexture.FULL_BRIGHT : light, overlay,
+                    glows ? -1 : tint);
+            if (heat > 0 && (MATERIALS[i].equals("bark") || MATERIALS[i].equals("bone")
+                    || MATERIALS[i].equals("flesh") || MATERIALS[i].equals("vine"))) {
+                roots[i].render(pose, buffers.getBuffer(RenderType.eyes(ResourceLocation.fromNamespaceAndPath(
+                        ZombieEvolution.MODID, "textures/boss/embers.png"))),
+                        net.minecraft.client.renderer.LightTexture.FULL_BRIGHT, overlay, ember);
+            }
         }
         pose.popPose();
+    }
+
+    private static int color(float r, float g, float b) {
+        return 0xFF000000 | (int) (r * 255) << 16 | (int) (g * 255) << 8 | (int) (b * 255);
     }
 
     private static void animate(ModelPart root, Zombie titan, float partial) {
@@ -254,15 +276,14 @@ public class BloomTitanModel {
         float age = titan.tickCount + partial;
         float walk = titan.walkAnimation.position(partial) * 0.5F;
         float speed = Math.min(1, titan.walkAnimation.speed(partial));
-        float attack = Mth.sin(titan.getAttackAnim(partial) * Mth.PI);
         float emerge = ZombieCutsceneClient.emerge(titan.getId(), partial); // -1 outside the cutscene
 
         root.getChild("legR").xRot = Mth.cos(walk) * speed;
         root.getChild("legL").xRot = -Mth.cos(walk) * speed;
-        torso.xRot += Mth.sin(age * 0.06F) * 0.04F + attack * 0.3F;
+        torso.xRot += Mth.sin(age * 0.06F) * 0.04F;
         head.zRot += Mth.sin(age * 0.045F) * 0.12F;
-        right.xRot = -Mth.cos(walk) * speed * 0.7F - attack * 2.0F;
-        left.xRot = Mth.cos(walk) * speed * 0.7F - attack * 2.0F;
+        right.xRot = -Mth.cos(walk) * speed * 0.7F;
+        left.xRot = Mth.cos(walk) * speed * 0.7F;
 
         float beat = 1 + Math.max(0, Mth.sin(age * 0.3F)) * 0.18F; // the heart thumps
         ModelPart heart = torso.getChild("beat");
@@ -279,40 +300,51 @@ public class BloomTitanModel {
             ModelPart segment = torso;
             for (int k = 0; k < 6; k++) {
                 segment = segment.getChild("whip" + whip + "_" + k);
-                segment.xRot += Mth.sin(age * 0.11F - k * 0.7F + whip * 1.7F) * 0.13F - attack * 0.12F;
+                segment.xRot += Mth.sin(age * 0.11F - k * 0.7F + whip * 1.7F) * 0.13F;
                 segment.zRot += Mth.cos(age * 0.08F - k * 0.6F + whip) * 0.1F;
             }
         }
 
-        float bloom = 1;
-        if (emerge >= 0 && emerge < 1) {
-            bloom = 0.1F; // the rose is still a closed bud
-            if (emerge < 0.45F) { // claws punch up one after the other, then grope around
-                right.xRot = -3.0F + Mth.sin(age * 0.6F) * 0.25F;
-                left.xRot = Mth.lerp(Mth.clamp((emerge - 0.22F) / 0.08F, 0, 1), -0.4F, -3.0F)
-                        + Mth.cos(age * 0.6F) * 0.25F;
-            } else { // hands slam down and drag the body out
-                float slam = Mth.clamp((emerge - 0.45F) / 0.1F, 0, 1);
-                float rest = Mth.clamp((emerge - 0.85F) / 0.15F, 0, 1);
-                float arm = Mth.lerp(rest, Mth.lerp(slam, -3.0F, -1.2F), 0);
-                right.xRot = arm;
-                left.xRot = arm;
-                right.getChild("foreR").xRot -= slam * (1 - rest) * 0.6F;
-                left.getChild("foreL").xRot -= slam * (1 - rest) * 0.6F;
-                torso.xRot += slam * (1 - rest) * 0.6F;
-                head.xRot += 0.5F * (1 - rest); // head hangs while it strains
-            }
-        } else if (emerge >= 1) { // blooms and roars
-            float open = Mth.clamp((emerge - 1) / 0.12F, 0, 1);
-            bloom = Mth.lerp(open, 0.1F, 1.25F);
-            head.xRot -= 0.55F * open;
-            right.zRot += 0.8F * open;
-            left.zRot -= 0.8F * open;
-        }
+        int burn = ZombiePhase.burn(titan);
+        boolean burnt = ZombiePhase.burnt(titan);
         for (int ring = 0; ring < 4; ring++) {
             for (int i = 0; i < 4 + ring; i++) {
-                rose.getChild("petal" + ring + "_" + i).xRot *= bloom;
+                ModelPart petal = rose.getChild("petal" + ring + "_" + i);
+                if (emerge >= 0) { // a closed bud that bursts open ring by ring, outside first
+                    float open = Mth.clamp((emerge - 1 - (3 - ring) * 0.012F) / 0.05F, 0, 1);
+                    petal.xRot *= Mth.lerp(open, 0.1F, 1.25F);
+                }
+                // petals fall off one by one, outer ones first. Visibility is set every frame
+                petal.visible = (ring * 7 + i * 5) % 23 >= burn - 4;
             }
         }
+        head.getChild("d_crownR").visible = !burnt; // one antler snaps off
+        for (int i = 0; i < 7; i++) head.getChild("leafy" + i).visible = i % 3 >= (burn - 6) / 3;
+        for (int i = 0; i < 8; i++) torso.getChild("tvine" + i).visible = !burnt || i % 2 == 0;
+
+        boolean striking = ZombieVineRenderer.striking(titan.getId());
+        for (int whip = 0; whip < 4; whip++) torso.getChild("whip" + whip + "_0").visible = !striking;
+
+        if (emerge < 0) {
+            if (ZombiePhase.exhausted(titan)) { // slumped and barely standing
+                torso.xRot += 0.45F;
+                head.xRot += 0.5F;
+                right.xRot *= 0.3F;
+                left.xRot *= 0.3F;
+                right.zRot -= 0.15F;
+            } else {
+                float shake = ZombiePhase.frenzied(titan) ? 0.09F : ZombiePhase.anger(titan) * 0.006F;
+                torso.zRot += Mth.sin(age * 1.9F) * shake;
+                head.zRot += Mth.sin(age * 2.7F) * shake * 2;
+                if (burnt) { // hunched, one shoulder wrenched out
+                    torso.xRot += 0.2F;
+                    left.zRot -= 0.3F;
+                    head.zRot += 0.22F;
+                }
+            }
+        }
+
+        if (emerge >= 0) ZombieBossAnimation.emerge(root, emerge, age);
+        else ZombieBossAnimation.fight(root, titan, partial);
     }
 }
