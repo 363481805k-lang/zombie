@@ -47,6 +47,11 @@ final class ZombieExtras {
         if (!(event.getEntity() instanceof Zombie boss) || !(boss.level() instanceof ServerLevel level)
                 || !ZombieBoss.isBoss(boss) || !boss.isAlive()) return;
         var data = boss.getPersistentData();
+        if (!data.getBoolean("bloomPurged")) { // his arrival kills every other zombie, once
+            data.putBoolean("bloomPurged", true);
+            level.getEntities(EntityType.ZOMBIE, z -> z != boss && z.isAlive() && !ZombieBoss.isBoss(z))
+                    .forEach(LivingEntity::kill);
+        }
         long now = level.getGameTime();
         if (data.contains(TIME)) { burrowed(level, boss); return; }
         if (boss.isNoAi()) return;

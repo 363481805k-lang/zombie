@@ -26,7 +26,25 @@ public class ZombieBlocks {
     static final DeferredBlock<Block> PETAL_BLOCK = BLOCKS.register("zombie_petal_block",
             () -> new Block(Properties.of().strength(0.8F).sound(SoundType.WART_BLOCK)));
     static final DeferredBlock<Block> ROT_MOSS = BLOCKS.register("rot_moss",
-            () -> new Block(Properties.of().strength(0.6F).sound(SoundType.MOSS)));
+            () -> new Block(Properties.of().strength(0.6F).sound(SoundType.MOSS)) {
+                @Override
+                protected void neighborChanged(net.minecraft.world.level.block.state.BlockState state,
+                        net.minecraft.world.level.Level level, net.minecraft.core.BlockPos pos, Block from,
+                        net.minecraft.core.BlockPos fromPos, boolean moving) {
+                    if (level.getBlockState(pos.above()).is(net.minecraft.tags.BlockTags.FIRE)) {
+                        level.scheduleTick(pos, this, 3 + level.random.nextInt(4));
+                    }
+                }
+
+                @Override
+                protected void tick(net.minecraft.world.level.block.state.BlockState state,
+                        net.minecraft.server.level.ServerLevel level, net.minecraft.core.BlockPos pos,
+                        net.minecraft.util.RandomSource random) {
+                    if (level.getBlockState(pos.above()).is(net.minecraft.tags.BlockTags.FIRE)) {
+                        ZombieInfection.burn(level, pos);
+                    }
+                }
+            });
     static final DeferredBlock<RotatedPillarBlock> ROT_STEM = BLOCKS.register("rot_stem",
             () -> new RotatedPillarBlock(Properties.of().strength(2.0F).sound(SoundType.STEM)));
     static final DeferredBlock<VineBlock> VINE = BLOCKS.register("rotting_vine",
@@ -59,6 +77,8 @@ public class ZombieBlocks {
     }
 
     static void register(IEventBus modBus) {
+        ZombieInfection.register();
+        ZombieHorde.register();
         for (var block : BLOCKS.getEntries()) ITEMS.registerSimpleBlockItem(block);
         TABS.register("blocks", () -> CreativeModeTab.builder()
                 .title(Component.translatable("itemGroup.zombieevolution"))

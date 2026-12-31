@@ -1,0 +1,206 @@
+package com.example.zombieevolution;
+
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.core.particles.ParticleTypes;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.sounds.*;
+import net.minecraft.tags.DamageTypeTags;
+import net.minecraft.world.entity.*;
+import net.minecraft.world.entity.item.PrimedTnt;
+import net.minecraft.world.entity.monster.Zombie;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.entity.projectile.Arrow;
+import net.minecraft.world.item.*;
+import net.minecraft.world.level.GameRules;
+import net.minecraft.world.phys.Vec3;
+import net.neoforged.neoforge.common.NeoForge;
+import net.neoforged.neoforge.event.entity.living.LivingIncomingDamageEvent;
+import net.neoforged.neoforge.event.tick.EntityTickEvent;
+
+// Horde nights: every zombie climbs, and most come armed
+final class ZombieHorde {
+    private static final String ARMED = "bloomArmed", COOL = "bloomWeaponCool";
+
+    static void register() {
+        NeoForge.EVENT_BUS.addListener(ZombieHorde::tick);
+        NeoForge.EVENT_BUS.addListener(ZombieHorde::block);
+        NeoForge.EVENT_BUS.addListener(ZombieHorde::thin);
+    }
+
+    // 85% fewer zombies on days 0 to 4, 20% fewer until day 10, then normal. Spawn eggs and summons are untouched
+    private static void thin(net.neoforged.neoforge.event.entity.living.FinalizeSpawnEvent event) {
+        if (event.getEntity().getType() != EntityType.ZOMBIE
+                || event.getSpawnType() != MobSpawnType.NATURAL && event.getSpawnType() != MobSpawnType.EVENT) return;
+        long day = event.getLevel().getLevel().getDayTime() / 24000L;
+        float keep = day < 5 ? 0.15F : day < 10 ? 0.8F : 1;
+        if (event.getEntity().getRandom().nextFloat() >= keep) event.setSpawnCancelled(true);
+    }
+
+    private static void tick(EntityTickEvent.Post event) {
+        if (!(event.getEntity() instanceof Zombie zombie) || !(zombie.level() instanceof ServerLevel level)
+                || zombie.getType() != EntityType.ZOMBIE || ZombieBoss.isBoss(zombie) || !zombie.isAlive()) return;
+        if (level.getDayTime() / 24000L >= 25 && zombie.getTarget() instanceof Player prey && !zombie.isNoAi() && !zombie.isBaby()) {
+            if (!pile(level, zombie, prey)) bridge(level, zombie, prey);
+        }
+        if (zombie.tickCount % 20 == 1) { // days 0 to 10: 30% less health and damage
+            boolean early = level.getDayTime() / 24000L <= 10;
+            weaken(zombie, net.minecraft.world.entity.ai.attributes.Attributes.MAX_HEALTH, early);
+            weaken(zombie, net.minecraft.world.entity.ai.attributes.Attributes.ATTACK_DAMAGE, early);
+            if (zombie.getHealth() > zombie.getMaxHealth()) zombie.setHealth(zombie.getMaxHealth());
+        }
+        var data = zombie.getPersistentData();
+        long time = level.getDayTime();
+        boolean horde = level.dimension() == ServerLevel.OVERWORLD && time % 24000L >= 13000L
+                && (time / 24000L + 1) % 4 == 0;
+        if (!horde) {
+            if (data.contains(ARMED)) disarm(zombie);
+            return;
+        }
+        if (time / 24000L >= 35 && !data.contains(ARMED) && !zombie.isBaby()) arm(zombie);
+
+        if (zombie.horizontalCollision && zombie.getTarget() != null) { // scale the wall
+            Vec3 v = zombie.getDeltaMovement();
+            zombie.setDeltaMovement(v.x, 0.28, v.z);
+            zombie.fallDistance = 0;
+        }
+
+        if (!(zombie.getTarget() instanceof Player target) || level.getGameTime() < data.getLong(COOL)
+                || !zombie.getSensing().hasLineOfSight(target)) return;
+        ItemStack held = zombie.getMainHandItem();
+        double distance = zombie.distanceTo(target);
+        Vec3 aim = target.getEyePosition().subtract(zombie.getEyePosition());
+        int cool = 0;
+        if (held.is(Items.BOW) && distance > 5 && distance < 28) {
+            Arrow arrow = new Arrow(level, zombie, new ItemStack(Items.ARROW), held);
+            arrow.shoot(aim.x, aim.y + aim.horizontalDistance() * 0.15, aim.z, 1.6F, 6);
+            level.addFreshEntity(arrow);
+            zombie.playSound(SoundEvents.SKELETON_SHOOT, 1, 1);
+            cool = 40;
+        } else if (held.is(Items.FISHING_ROD) && distance > 4 && distance < 16) { // hook and reel in
+            for (double t = 0; t < 1; t += 0.08) {
+                Vec3 at = zombie.getEyePosition().add(aim.scale(t));
+                level.sendParticles(ParticleTypes.CRIT, at.x, at.y, at.z, 1, 0, 0, 0, 0);
+            }
+            Vec3 pull = aim.normalize().scale(-1.1);
+            target.push(pull.x, 0.35, pull.z);
+            target.hurtMarked = true;
+            zombie.playSound(SoundEvents.FISHING_BOBBER_RETRIEVE, 2, 0.8F);
+            cool = 90;
+        } else if (held.is(Items.TNT) && distance < 9
+                && level.getGameRules().getBoolean(GameRules.RULE_MOBGRIEFING)) { // one throw each
+            PrimedTnt tnt = new PrimedTnt(level, zombie.getX(), zombie.getEyeY(), zombie.getZ(), zombie);
+            tnt.setFuse(50);
+            tnt.setDeltaMovement(aim.x * 0.07, 0.35, aim.z * 0.07);
+            level.addFreshEntity(tnt);
+            zombie.playSound(SoundEvents.TNT_PRIMED, 2, 1);
+            zombie.setItemSlot(EquipmentSlot.MAINHAND, ItemStack.EMPTY);
+            cool = 60;
+        }
+        if (cool > 0) {
+            zombie.swing(net.minecraft.world.InteractionHand.MAIN_HAND);
+            data.putLong(COOL, level.getGameTime() + cool);
+        }
+    }
+
+    // Climbing on each other: each zombie in the pile holds itself on the shoulders of the one below
+    private static boolean pile(ServerLevel level, Zombie zombie, Player prey) {
+        double dx = prey.getX() - zombie.getX(), dz = prey.getZ() - zombie.getZ();
+        if (prey.getY() < zombie.getY() + 0.8 || dx * dx + dz * dz > 64) return false;
+        double top = -1000;
+        for (Zombie other : level.getEntitiesOfClass(Zombie.class, zombie.getBoundingBox().inflate(0.4, 2, 0.4))) {
+            double below = zombie.getY() - other.getY();
+            if (other != zombie && other.isAlive() && !ZombieBoss.isBoss(other)
+                    && (below > 0.3 || Math.abs(below) <= 0.3 && other.getId() < zombie.getId())) {
+                top = Math.max(top, other.getY() + 1.5);
+            }
+        }
+        if (top == -1000) return false;
+        Vec3 v = zombie.getDeltaMovement();
+        Vec3 toward = new Vec3(dx, 0, dz).normalize().scale(0.08);
+        zombie.setDeltaMovement(toward.x, zombie.getY() < top ? 0.24 : Math.max(v.y, 0), toward.z);
+        zombie.fallDistance = 0;
+        return true;
+    }
+
+    // At the edge of a deep gap they lay cobblestone ahead of themselves and walk out onto it
+    private static void bridge(ServerLevel level, Zombie zombie, Player prey) {
+        double dx = prey.getX() - zombie.getX(), dz = prey.getZ() - zombie.getZ();
+        if (!zombie.onGround() || Math.abs(prey.getY() - zombie.getY()) > 4 || dx * dx + dz * dz > 576
+                || !level.getGameRules().getBoolean(GameRules.RULE_MOBGRIEFING)) return;
+        Direction way = Math.abs(dx) > Math.abs(dz) ? (dx > 0 ? Direction.EAST : Direction.WEST)
+                : (dz > 0 ? Direction.SOUTH : Direction.NORTH);
+        BlockPos ahead = zombie.getOnPos().relative(way);
+        for (int depth = 0; depth < 4; depth++) { // shallow dips are not worth bridging
+            if (!level.getBlockState(ahead.below(depth)).getCollisionShape(level, ahead.below(depth)).isEmpty()) {
+                if (depth > 0) return;
+                // Solid right ahead: keep walking if we're out on a bridge over the drop
+                if (!level.getBlockState(zombie.getOnPos()).is(Blocks.COBBLESTONE)) return;
+                break;
+            }
+            if (depth == 3) {
+                if (!level.getBlockState(ahead).canBeReplaced()) return;
+                level.setBlockAndUpdate(ahead, Blocks.COBBLESTONE.defaultBlockState());
+                zombie.swing(net.minecraft.world.InteractionHand.MAIN_HAND);
+                zombie.playSound(SoundEvents.STONE_PLACE, 1, 0.8F);
+            }
+        }
+        zombie.getNavigation().stop();
+        zombie.getMoveControl().setWantedPosition(ahead.getX() + 0.5, ahead.getY() + 1, ahead.getZ() + 0.5, 1.0);
+    }
+
+    private static void weaken(Zombie zombie, net.minecraft.core.Holder<net.minecraft.world.entity.ai.attributes.Attribute> type,
+            boolean on) {
+        var attribute = zombie.getAttribute(type);
+        var id = net.minecraft.resources.ResourceLocation.fromNamespaceAndPath(ZombieEvolution.MODID, "early");
+        if (on) {
+            attribute.addOrUpdateTransientModifier(new net.minecraft.world.entity.ai.attributes.AttributeModifier(
+                    id, -0.30, net.minecraft.world.entity.ai.attributes.AttributeModifier.Operation.ADD_MULTIPLIED_TOTAL));
+        } else {
+            attribute.removeModifier(id);
+        }
+    }
+
+    private static void arm(Zombie zombie) {
+        zombie.getPersistentData().putBoolean(ARMED, true);
+        if (!zombie.getMainHandItem().isEmpty() || !zombie.getOffhandItem().isEmpty()) return;
+        int roll = zombie.getRandom().nextInt(100);
+        Item item = roll < 30 ? Items.IRON_SWORD : roll < 50 ? Items.BOW : roll < 62 ? Items.FISHING_ROD
+                : roll < 70 ? Items.TNT : roll < 85 ? Items.STONE_SWORD : null;
+        if (item == null) return;
+        zombie.getPersistentData().putBoolean("bloomGave", true); // only take back what we handed out
+        zombie.setItemSlot(EquipmentSlot.MAINHAND, new ItemStack(item));
+        zombie.setDropChance(EquipmentSlot.MAINHAND, 0);
+        if (roll < 15 || roll >= 70) { // shield bearers
+            zombie.setItemSlot(EquipmentSlot.OFFHAND, new ItemStack(Items.SHIELD));
+            zombie.setDropChance(EquipmentSlot.OFFHAND, 0);
+        }
+    }
+
+    private static void disarm(Zombie zombie) {
+        if (zombie.getPersistentData().getBoolean("bloomGave")) {
+            zombie.setItemSlot(EquipmentSlot.MAINHAND, ItemStack.EMPTY);
+            zombie.setItemSlot(EquipmentSlot.OFFHAND, ItemStack.EMPTY);
+            zombie.getPersistentData().remove("bloomGave");
+        }
+        zombie.getPersistentData().remove(ARMED);
+    }
+
+    // Shields stop hits from the front. An axe breaks them, and fire goes straight through
+    private static void block(LivingIncomingDamageEvent event) {
+        if (!(event.getEntity() instanceof Zombie zombie) || !zombie.getPersistentData().contains(ARMED)
+                || !zombie.getOffhandItem().is(Items.SHIELD) || event.getSource().is(DamageTypeTags.IS_FIRE)
+                || event.getSource().is(DamageTypeTags.IS_EXPLOSION)) return;
+        Vec3 from = event.getSource().getSourcePosition();
+        if (from == null || from.subtract(zombie.position()).multiply(1, 0, 1).normalize()
+                .dot(Vec3.directionFromRotation(0, zombie.yBodyRot)) < 0.3) return;
+        if (event.getSource().getDirectEntity() instanceof Player player && player.getMainHandItem().getItem() instanceof AxeItem) {
+            zombie.setItemSlot(EquipmentSlot.OFFHAND, ItemStack.EMPTY);
+            zombie.playSound(SoundEvents.SHIELD_BREAK, 1, 1);
+        } else {
+            zombie.playSound(SoundEvents.SHIELD_BLOCK, 1, 1);
+        }
+        event.setCanceled(true);
+    }
+}

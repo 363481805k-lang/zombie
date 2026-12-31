@@ -197,12 +197,13 @@ public class ZombieLooks {
 
         // Set every time because all zombies share one model. A living overgrown zombie's arms and
         // left leg are drawn by Growths instead
-        boolean redrawn = zombie.getType() == EntityType.ZOMBIE && zombie.deathTime == 0 && !zombie.isBaby()
+        int s = stage(zombie); // day 0 is a plain zombie, stage 10 fully fungal
+        boolean redrawn = s >= 10 && zombie.getType() == EntityType.ZOMBIE && zombie.deathTime == 0 && !zombie.isBaby()
                 && ZombieGraphics.zombies() != ZombieGraphics.Detail.NORMAL;
         model.rightArm.visible = !redrawn;
         model.leftArm.visible = !redrawn;
         model.leftLeg.visible = !redrawn;
-        boolean reskinned = zombie.getType() == EntityType.ZOMBIE && zombie.deathTime == 0
+        boolean reskinned = s >= 10 && zombie.getType() == EntityType.ZOMBIE && zombie.deathTime == 0
                 && ZombieGraphics.zombies() != ZombieGraphics.Detail.NORMAL;
         model.head.visible = !reskinned;
         model.body.visible = !reskinned;
@@ -213,9 +214,9 @@ public class ZombieLooks {
             model.hat.zRot = 0;
             return;
         }
-        if (zombie.deathTime == 0) animate(event, model, zombie);
+        if (zombie.deathTime == 0 && s >= 5) animate(event, model, zombie);
 
-        if (zombie.deathTime > 0 && !zombie.isBaby()) {
+        if (zombie.deathTime > 0 && !zombie.isBaby() && s >= 10) {
             event.setCanceled(true); // replace the normal death with the split
             split(event, event.getRenderer(), model, zombie);
         }
@@ -376,6 +377,16 @@ public class ZombieLooks {
                     .distanceToSqr(zombie.position()) < 32 * 32;
             boolean full = detail == ZombieGraphics.Detail.FULL;
             ZombieModel<Zombie> m = getParentModel();
+            int s = stage(zombie);
+            if (s == 0) return;
+            if (s < 10) { // patches of fungus spread over the normal skin
+                m.renderToBuffer(pose, buffers.getBuffer(RenderType.entityCutoutNoCull(own("growth" + s))), light, overlay);
+                if (zombie.isBaby()) return;
+                if (s >= 4) lilies(m, near, full && s >= 7);
+                if (near && s >= 6) vines(m);
+                if (near && s >= 8) blossoms(m, full ? 1 : 2);
+                return;
+            }
             VertexConsumer skin = buffers.getBuffer(RenderType.entityCutoutNoCull(own("overgrown")));
             m.head.visible = m.body.visible = m.rightLeg.visible = true;
             m.renderToBuffer(pose, skin, light, overlay); // head, body and right leg
