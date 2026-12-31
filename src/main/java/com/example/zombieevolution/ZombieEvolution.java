@@ -8,6 +8,15 @@ import net.minecraft.server.MinecraftServer;
 import net.minecraft.world.effect.MobEffectInstance;
 import net.minecraft.world.effect.MobEffects;
 import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.core.BlockPos;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.Difficulty;
+import net.minecraft.world.level.GameRules;
+import net.minecraft.world.level.levelgen.Heightmap;
+import net.minecraft.world.entity.EntityType;
+import net.minecraft.sounds.SoundEvent;
+import net.minecraft.sounds.SoundEvents;
+import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.entity.MobSpawnType;
 import net.neoforged.neoforge.event.entity.living.FinalizeSpawnEvent;
 import net.minecraft.world.level.Level;
@@ -39,7 +48,7 @@ public class ZombieEvolution {
 
     // Settings you can change
     private static final int DAYS_PER_STAGE = 10;
-    private static final int MAX_STAGE = 10; // stops growing after day 100
+    private static final int MAX_STAGE = Integer.MAX_VALUE; // never stops growing
 
     // Which stage each loaded zombie has already received
     private final Map<Zombie, Integer> applied = new WeakHashMap<>();
@@ -47,6 +56,11 @@ public class ZombieEvolution {
     public ZombieEvolution() {
         NeoForge.EVENT_BUS.addListener(this::onEntityTick);
         NeoForge.EVENT_BUS.addListener(this::onClimb);
+        NeoForge.EVENT_BUS.addListener(this::onSunburn);
+        NeoForge.EVENT_BUS.addListener(this::onHordeTick);
+        NeoForge.EVENT_BUS.addListener(this::onGroan);
+        NeoForge.EVENT_BUS.addListener(this::onHurtSound);
+        NeoForge.EVENT_BUS.addListener(this::onDeathSound);
         NeoForge.EVENT_BUS.addListener(this::onSpawn);
         NeoForge.EVENT_BUS.addListener(this::onHit);
         NeoForge.EVENT_BUS.addListener(this::onDeath);
@@ -65,7 +79,7 @@ public class ZombieEvolution {
         int stage = (int) Math.min(day / DAYS_PER_STAGE, MAX_STAGE);
         abilities(zombie, level, stage);
 
-        int previous = applied.getOrDefault(zombie, 0);
+        int previous = applied.getOrDefault(zombie, -1);
         if (stage == previous) return;
         applied.put(zombie, stage);
 
@@ -77,7 +91,7 @@ public class ZombieEvolution {
 
     // Repeats every 5 seconds
     private void abilities(Zombie zombie, ServerLevel level, int stage) {
-        // Day 60: sunlight no longer hurts them
+        // Day 60: fire and lava no longer hurt them
         if (stage >= 6) {
             zombie.addEffect(new MobEffectInstance(MobEffects.FIRE_RESISTANCE, 200, 0, false, false));
         }
@@ -99,15 +113,114 @@ public class ZombieEvolution {
                 || type == MobSpawnType.PATROL || type == MobSpawnType.JOCKEY;
         boolean allowed = event.getEntity() instanceof Zombie
                 && !(event.getEntity() instanceof ZombifiedPiglin);
+        if (type == MobSpawnType.NATURAL && allowed
+                && event.getLevel().getLevel().dimension() == Level.OVERWORLD
+                && event.getLevel().canSeeSky(event.getEntity().blockPosition())) {
+            event.setSpawnCancelled(true);
+        }
         if (byItself && !allowed && event.getLevel().getLevel().dimension() == Level.OVERWORLD) {
             event.setSpawnCancelled(true);
         }
     }
 
-    // Day 80: climb walls while chasing
+    // Each body type has its own voice, built from vanilla sounds
+    private static final SoundEvent[] VOICES = {
+            SoundEvents.ZOMBIE_VILLAGER_AMBIENT, SoundEvents.RAVAGER_AMBIENT, SoundEvents.HUSK_AMBIENT,
+            SoundEvents.DROWNED_AMBIENT, SoundEvents.ZOGLIN_AMBIENT, SoundEvents.STRAY_AMBIENT};
+    private static final float[] PITCH = {1.0F, 0.5F, 1.5F, 0.6F, 1.4F, 0.5F};
+
+    private void onGroan(EntityTickEvent.Post event) {
+        if (event.getEntity() instanceof Zombie zombie && zombie.getType() == EntityType.ZOMBIE
+                && !zombie.level().isClientSide() && zombie.isAlive()) {
+            zombie.setSilent(true); // mute the normal zombie sounds
+            if (zombie.tickCount % 20 == 0 && zombie.getRandom().nextInt(6) == 0) {
+                voice(zombie, 1.0F);
+            }
+        }
+    }
+
+    private void onHurtSound(LivingDamageEvent.Post event) {
+        if (event.getEntity() instanceof Zombie zombie && zombie.getType() == EntityType.ZOMBIE) {
+            voice(zombie, 1.3F);
+        }
+    }
+
+    private void onDeathSound(LivingDeathEvent event) {
+        if (event.getEntity() instanceof Zombie zombie && zombie.getType() == EntityType.ZOMBIE
+                && !zombie.level().isClientSide()) {
+            voice(zombie, 0.6F);
+        }
+    }
+
+    private void voice(Zombie zombie, float change) {
+        AttributeInstance armor = zombie.getAttribute(Attributes.ARMOR);
+        if (armor == null) return;
+        AttributeModifier tag = armor.getModifier(ResourceLocation.fromNamespaceAndPath(MODID, "variant"));
+        int v = tag == null ? 0 : (int) Math.round(tag.amount() * 1000);
+        zombie.level().playSound(null, zombie.getX(), zombie.getY(), zombie.getZ(), VOICES[v],
+                SoundSource.HOSTILE, 1.0F, PITCH[v] * change * (0.85F + Math.floorMod(zombie.getUUID().hashCode(), 31) / 100.0F));
+    }
+
+    // Horde settings: zombies per player every 5 seconds, and the most allowed nearby
+    private static final int NIGHT_SPAWNS = 5;
+    private static final int DAY_SPAWNS = 2; // 60% less
+    private static final int NIGHT_CAP = 60;
+    private static final int DAY_CAP = 24;   // 60% less
+
+    private boolean hordeAnnounced = false;
+
+    private void onHordeTick(ServerTickEvent.Post event) {
+        MinecraftServer server = event.getServer();
+        ServerLevel level = server.overworld();
+        if (server.getTickCount() % 100 != 0 || level.getDifficulty() == Difficulty.PEACEFUL
+                || !level.getGameRules().getBoolean(GameRules.RULE_DOMOBSPAWNING)) return;
+
+        boolean day = level.getDayTime() % 24000L < 13000L;
+        // Every 4th night is a horde night
+        boolean horde = !day && (level.getDayTime() / 24000L + 1) % 4 == 0;
+        if (horde && !hordeAnnounced) {
+            server.getPlayerList().broadcastSystemMessage(
+                    Component.literal("HORDE NIGHT! They are coming..."), false);
+        }
+        hordeAnnounced = horde;
+
+        for (ServerPlayer player : level.players()) {
+            if (player.isSpectator()) continue;
+            int nearby = level.getEntitiesOfClass(Zombie.class, player.getBoundingBox().inflate(64)).size();
+            int wanted = horde ? Math.min(12, 100 - nearby)
+                    : Math.min(day ? DAY_SPAWNS : NIGHT_SPAWNS, (day ? DAY_CAP : NIGHT_CAP) - nearby);
+
+            for (int tries = 0; wanted > 0 && tries < 30; tries++) {
+                double angle = level.random.nextDouble() * Math.PI * 2;
+                double distance = 24 + level.random.nextDouble() * 24;
+                BlockPos column = BlockPos.containing(player.getX() + Math.cos(angle) * distance,
+                        player.getY(), player.getZ() + Math.sin(angle) * distance);
+                if (!level.hasChunkAt(column)) continue;
+                BlockPos pos = level.getHeightmapPos(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, column);
+                if (!level.getFluidState(pos.below()).isEmpty() || !level.noCollision(
+                        EntityType.ZOMBIE.getSpawnAABB(pos.getX() + 0.5, pos.getY(), pos.getZ() + 0.5))) continue;
+                Zombie spawned = EntityType.ZOMBIE.spawn(level, pos, MobSpawnType.EVENT);
+                if (spawned != null) {
+                    wanted--;
+                    if (horde && !player.isCreative()) spawned.setTarget(player); // head straight for you
+                }
+            }
+        }
+    }
+
+    // Daylight no longer burns them (lava and fire blocks still do before day 60)
+    private void onSunburn(EntityTickEvent.Post event) {
+        if (event.getEntity() instanceof Zombie zombie && zombie.level() instanceof ServerLevel level
+                && zombie.isOnFire() && !zombie.isInLava() && level.isDay()
+                && level.canSeeSky(BlockPos.containing(zombie.getX(), zombie.getEyeY(), zombie.getZ()))) {
+            zombie.clearFire();
+        }
+    }
+
+    // Day 20: climb walls while chasing
     private void onClimb(EntityTickEvent.Post event) {
         if (event.getEntity() instanceof Zombie zombie && !zombie.level().isClientSide()
-                && applied.getOrDefault(zombie, 0) >= 8
+                && applied.getOrDefault(zombie, 0) >= 2
                 && zombie.getTarget() != null && zombie.horizontalCollision) {
             Vec3 v = zombie.getDeltaMovement();
             zombie.setDeltaMovement(v.x, 0.2, v.z);
@@ -159,13 +272,13 @@ public class ZombieEvolution {
         float healthFraction = zombie.getHealth() / zombie.getMaxHealth();
 
         // Stronger
-        boost(zombie, Attributes.MAX_HEALTH, "health", 0.20 * stage, Operation.ADD_MULTIPLIED_BASE);
-        boost(zombie, Attributes.ATTACK_DAMAGE, "damage", 0.15 * stage, Operation.ADD_MULTIPLIED_BASE);
+        boost(zombie, Attributes.MAX_HEALTH, "health", -0.40 + 0.20 * stage, Operation.ADD_MULTIPLIED_BASE);
+        boost(zombie, Attributes.ATTACK_DAMAGE, "damage", -0.40 + 0.15 * stage, Operation.ADD_MULTIPLIED_BASE);
         boost(zombie, Attributes.ARMOR, "armor", 1.0 * stage, Operation.ADD_VALUE);
         boost(zombie, Attributes.KNOCKBACK_RESISTANCE, "knockback", 0.05 * stage, Operation.ADD_VALUE);
 
         // Faster (+5% per stage, +50% at most)
-        boost(zombie, Attributes.MOVEMENT_SPEED, "speed", 0.05 * stage, Operation.ADD_MULTIPLIED_BASE);
+        boost(zombie, Attributes.MOVEMENT_SPEED, "speed", Math.min(-0.15 + 0.05 * stage, 0.6), Operation.ADD_MULTIPLIED_BASE);
 
         // Smarter senses
         boost(zombie, Attributes.FOLLOW_RANGE, "range", 0.15 * stage, Operation.ADD_MULTIPLIED_BASE);

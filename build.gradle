@@ -2,7 +2,7 @@ plugins {
     id 'java-library'
     id 'net.neoforged.moddev' version '2.0.78'
 }
-version = '1.4.0'
+version = '2.1.0'
 group = 'com.example.zombieevolution'
 java.toolchain.languageVersion = JavaLanguageVersion.of(21)
 neoForge {
@@ -10,4 +10,10 @@ neoForge {
     mods {
         zombieevolution { sourceSet sourceSets.main }
     }
+}
+repositories {
+    maven { url = 'https://maven.maxhenkel.de/repository/public' }
+}
+dependencies {
+    compileOnly 'de.maxhenkel.voicechat:voicechat-api:2.6.0'
 }
