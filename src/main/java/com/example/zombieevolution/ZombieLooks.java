@@ -306,24 +306,15 @@ public class ZombieLooks {
             int none = LivingEntityRenderer.getOverlayCoords(zombie, 0);
             // Ask for each buffer right before drawing with it
             VertexConsumer vein = buffers.getBuffer(RenderType.entityCutoutNoCull(own("vein")));
-            box(pose, vein, light, none, m.head, -3, -2.5F, -4.3F, 6, s >= 2 ? 3 : 1, 0.4F); // day 10: mouth
             if (s >= 4) for (int i = 0; i < Math.min(s + 1, 9); i++) {                    // day 40: guts
                 box(pose, vein, light, none, m.body, -2 + Mth.sin(age * 0.1F + i) * 0.4F + (i % 3), 7 + i, -3, 1.6F, 1.6F, 1.2F);
-            }
-            if (s >= 6) for (int i = 0; i < 5; i++) {                                     // day 60: tongue
-                box(pose, vein, light, none, m.head, -0.8F + Mth.sin(age * 0.2F + i * 0.7F) * 0.4F, 0.6F + i * 1.1F, -5.2F, 1.6F, 1.3F, 0.5F);
             }
             if (s >= 7) box(pose, vein, light, none, m.head, -0.3F, -9.4F, -3.2F, 0.6F, 2, 6.4F);
             VertexConsumer flesh = buffers.getBuffer(RenderType.entityCutoutNoCull(own("flesh")));
             box(pose, flesh, light, none, m.body, -3, 6, -2.4F, 6, 4, 0.5F);              // day 10: torn belly
-            if (s >= 2) box(pose, flesh, light, none, m.head, -3, 1.2F, -4.8F, 6, 1.2F, 3); // day 20: hanging jaw
             if (s >= 7) box(pose, flesh, light, none, m.head, -2, -9.2F, -3, 4, 1.4F, 6);   // day 70: brain
             if (s < 2) return;
             VertexConsumer bone = buffers.getBuffer(RenderType.entityCutoutNoCull(own("bone")));
-            for (int i = 0; i < 5; i++) {                                                 // day 20: teeth
-                box(pose, bone, light, none, m.head, -2.6F + i * 1.2F, -2.5F, -4.7F, 0.6F, 1.4F, 0.5F);
-                box(pose, bone, light, none, m.head, -2.6F + i * 1.2F, 0.1F, -4.7F, 0.6F, 1.2F, 0.5F);
-            }
             if (s >= 3) box(pose, bone, light, none, m.head, 1, -6, -5, 2.4F, 2.4F, 1);     // day 30: bulging eye
             if (s >= 5) for (int i = 0; i < 3; i++) {                                     // day 50: broken ribs
                 box(pose, bone, light, none, m.body, -5 + i, 2 + i * 2, -3.5F, 4, 0.7F, 1);
