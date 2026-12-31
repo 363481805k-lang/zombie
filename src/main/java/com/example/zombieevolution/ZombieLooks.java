@@ -131,40 +131,17 @@ public class ZombieLooks {
     private void distort(RenderLivingEvent.Pre<?, ?> event) {
         if (!(event.getEntity() instanceof Zombie zombie)) return;
         if (!(event.getRenderer().getModel() instanceof HumanoidModel<?> model)) return;
-        float s = stage(zombie) / 10.0F;
-        scale(model.head, 1 + 0.5F * s, 1 + 0.25F * s);
-        scale(model.hat, 1 + 0.5F * s, 1 + 0.25F * s);
-        scale(model.body, 1 + 0.35F * s, 1);
-        scale(model.rightArm, 1 + 1.0F * s, 1 + 0.4F * s);
-        scale(model.leftArm, 1 - 0.35F * s, 1 + 0.15F * s);
-
-        scale(model.rightLeg, 1, 1);
-        scale(model.leftLeg, 1, 1);
-        shape(model, variant(zombie));
-
-        // Seeded by the zombie's unique ID, so each one always looks the same
-        java.util.Random r = new java.util.Random(zombie.getUUID().getLeastSignificantBits());
-        for (ModelPart part : new ModelPart[] {model.head, model.body, model.rightArm,
+        // Normal zombie shape, no swelling
+        for (ModelPart part : new ModelPart[] {model.head, model.hat, model.body, model.rightArm,
                 model.leftArm, model.rightLeg, model.leftLeg}) {
-            stretch(part, 0.8F + r.nextFloat() * 0.45F, 0.85F + r.nextFloat() * 0.3F);
+            scale(part, 1, 1);
         }
-        model.hat.xScale = model.head.xScale;
-        model.hat.yScale = model.head.yScale;
-        model.hat.zScale = model.head.zScale;
 
         // Set every time because all zombies share one model
         int hang = zombie.deathTime > 0 ? 0 : hanging(zombie);
         model.rightArm.visible = hang != 1;
         model.leftArm.visible = hang != 2;
 
-        // Fade body warping in over the first 50 days
-        float k = Math.min(1.0F, stage(zombie) / 5.0F);
-        for (ModelPart part : new ModelPart[] {model.head, model.hat, model.body, model.rightArm,
-                model.leftArm, model.rightLeg, model.leftLeg}) {
-            part.xScale = 1 + (part.xScale - 1) * k;
-            part.yScale = 1 + (part.yScale - 1) * k;
-            part.zScale = 1 + (part.zScale - 1) * k;
-        }
         model.head.zRot = 0; // shared model, so reset each time
         if (zombie.deathTime == 0 && stage(zombie) > 0) animate(event, model, zombie);
 
@@ -190,7 +167,7 @@ public class ZombieLooks {
         MultiBufferSource buffers = event.getMultiBufferSource();
         int light = event.getPackedLight();
         float partial = event.getPartialTick();
-        float fall = Math.min(1.0F, (zombie.deathTime + partial) / 14.0F);
+        float fall = Math.min(1.0F, (zombie.deathTime + partial) / 8.0F);
         ResourceLocation skin = skin(renderer, zombie);
         ModelPart[] upper = {model.head, model.body, model.rightArm, model.leftArm};
         ModelPart[] lower = {model.rightLeg, model.leftLeg};
@@ -202,7 +179,7 @@ public class ZombieLooks {
 
         // Top half tips backward and drops to the ground
         pose.pushPose();
-        pose.translate(0, 0.75F + 0.6F * fall, 0.6F * fall);
+        pose.translate(0, 0.75F + 0.6F * fall - 0.7F * Mth.sin(fall * Mth.PI), 1.5F * fall); // flies back
         pose.mulPose(Axis.XP.rotationDegrees(-85 * fall));
         pose.translate(0, -0.75F, 0);
         halfBody(pose, buffers, light, skin, upper, stage(zombie) > 0);
@@ -211,7 +188,7 @@ public class ZombieLooks {
 
         // Legs topple forward
         pose.pushPose();
-        pose.translate(0, 1.5F, 0);
+        pose.translate(0, 1.5F, -0.5F * fall); // legs kicked forward
         pose.mulPose(Axis.XP.rotationDegrees(70 * fall * fall));
         pose.translate(0, -1.5F, 0);
         halfBody(pose, buffers, light, skin, lower, stage(zombie) > 0);
@@ -341,16 +318,6 @@ public class ZombieLooks {
             box(pose, flesh, light, none, m.body, -3, 6, -2.4F, 6, 4, 0.5F);              // day 10: torn belly
             if (s >= 2) box(pose, flesh, light, none, m.head, -3, 1.2F, -4.8F, 6, 1.2F, 3); // day 20: hanging jaw
             if (s >= 7) box(pose, flesh, light, none, m.head, -2, -9.2F, -3, 4, 1.4F, 6);   // day 70: brain
-            java.util.Random r = new java.util.Random(zombie.getUUID().getMostSignificantBits());
-            ModelPart[] spots = {m.head, m.body, m.rightArm, m.leftArm, m.rightLeg, m.leftLeg};
-            for (int i = 0; i < Math.min(s, 20); i++) {                                   // more tumors each stage
-                ModelPart part = spots[r.nextInt(spots.length)];
-                float x = -3 + r.nextFloat() * 4;
-                float y = (part == m.head ? -8 : 0) + r.nextFloat() * 7;
-                float z = r.nextBoolean() ? -3 : 1.5F;
-                float size = 0.8F + r.nextFloat() * 2;
-                if (part.visible) box(pose, flesh, light, none, part, x, y, z, size, size, size);
-            }
             if (s < 2) return;
             VertexConsumer bone = buffers.getBuffer(RenderType.entityCutoutNoCull(own("bone")));
             for (int i = 0; i < 5; i++) {                                                 // day 20: teeth
@@ -399,14 +366,6 @@ public class ZombieLooks {
                     ResourceLocation.fromNamespaceAndPath(ZombieEvolution.MODID, "textures/flesh.png")));
             ZombieModel<Zombie> m = getParentModel();
             int overlay = LivingEntityRenderer.getOverlayCoords(zombie, 0);
-            if (stage >= 2) lump(pose, flesh, light, overlay, m.head, 2, -8, -3, 3);
-            if (stage >= 3 && hang != 1) lump(pose, flesh, light, overlay, m.rightArm, -4, -3, -2, 4);
-            if (stage >= 4) lump(pose, flesh, light, overlay, m.body, -4, 0, 1, 4);
-            if (stage >= 6) lump(pose, flesh, light, overlay, m.head, -6, -5, -1, 3);
-            if (stage >= 8 && hang != 1) lump(pose, flesh, light, overlay, m.rightArm, -4, 4, -3, 3);
-            if (stage >= 3 && variant == 3) lump(pose, flesh, light, overlay, m.body, -3, 5, -4, 5);   // gut sac
-            if (stage >= 3 && variant == 4) lump(pose, flesh, light, overlay, m.head, 3, -10, -2, 5);   // second skull growth
-            if (stage >= 3 && variant == 5) lump(pose, flesh, light, overlay, m.body, -3, -2, 1, 6);    // hunch
             // Spine spikes, one more every two stages
             for (int i = 0; i < stage / 2; i++) {
                 spike(pose, flesh, light, overlay, m.body, -0.5F, 1 + i * 2.2F, 2, 2 + stage / 3);

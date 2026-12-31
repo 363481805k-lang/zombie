@@ -15,6 +15,9 @@ import net.minecraft.world.level.GameRules;
 import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.sounds.SoundEvent;
+import net.minecraft.core.particles.BlockParticleOption;
+import net.minecraft.core.particles.ParticleTypes;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.entity.MobSpawnType;
@@ -56,6 +59,7 @@ public class ZombieEvolution {
     public ZombieEvolution() {
         NeoForge.EVENT_BUS.addListener(this::onEntityTick);
         NeoForge.EVENT_BUS.addListener(this::onClimb);
+        NeoForge.EVENT_BUS.addListener(this::onSplit);
         NeoForge.EVENT_BUS.addListener(this::onSunburn);
         NeoForge.EVENT_BUS.addListener(this::onHordeTick);
         NeoForge.EVENT_BUS.addListener(this::onGroan);
@@ -107,6 +111,16 @@ public class ZombieEvolution {
     }
 
     // Only zombies spawn by themselves in the Overworld
+    private void onSplit(LivingDeathEvent event) {
+        if (event.getEntity() instanceof Zombie zombie && !zombie.isBaby()
+                && zombie.level() instanceof ServerLevel level) {
+            double x = zombie.getX(), y = zombie.getY() + 1.0, z = zombie.getZ();
+            level.sendParticles(new BlockParticleOption(ParticleTypes.BLOCK,
+                    Blocks.REDSTONE_BLOCK.defaultBlockState()), x, y, z, 80, 0.3, 0.3, 0.3, 0.15);
+            level.playSound(null, x, y, z, SoundEvents.SLIME_BLOCK_BREAK, SoundSource.HOSTILE, 2.0F, 0.6F);
+        }
+    }
+
     private void onSpawn(FinalizeSpawnEvent event) {
         MobSpawnType type = event.getSpawnType();
         boolean byItself = type == MobSpawnType.NATURAL || type == MobSpawnType.CHUNK_GENERATION
