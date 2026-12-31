@@ -18,7 +18,7 @@ class ZombieBossAnimation {
     // left arm out, right forearm, left forearm, crouch, petals opening, tendril curl
     private static final class State {
         int move = -1, mood = -1, air;
-        float start, windup, lastAge;
+        float start, windup, lastAge, lastStep;
     }
 
     private static final Map<Integer, State> states = new HashMap<>();
@@ -141,6 +141,30 @@ class ZombieBossAnimation {
         // These run once per new tick, even though the model is posed several times a frame
         if (titan.tickCount != (int) state.lastAge) {
             state.lastAge = titan.tickCount;
+            // Each footfall of a charge thuds, kicks up dirt and shakes whoever is close
+            float step = Math.signum(Mth.cos(titan.walkAnimation.position(partial) * 0.55F));
+            var mc = Minecraft.getInstance();
+            if (step != state.lastStep && titan.onGround() && titan.walkAnimation.speed(partial) > 0.35F) {
+                titan.level().playLocalSound(titan.getX(), titan.getY(), titan.getZ(),
+                        net.minecraft.sounds.SoundEvents.RAVAGER_STEP, net.minecraft.sounds.SoundSource.HOSTILE,
+                        2.0F, 0.6F, false);
+                var dirt = new net.minecraft.core.particles.BlockParticleOption(
+                        net.minecraft.core.particles.ParticleTypes.BLOCK,
+                        net.minecraft.world.level.block.Blocks.ROOTED_DIRT.defaultBlockState());
+                for (int i = 0; i < ZombieGraphics.pick(0, 8, 20); i++) {
+                    titan.level().addParticle(dirt, titan.getX() + Mth.cos(i) * 1.5, titan.getY() + 0.1,
+                            titan.getZ() + Mth.sin(i) * 1.5, Mth.cos(i) * 0.2, 0.3, Mth.sin(i) * 0.2);
+                }
+                if (mc.player != null && mc.player.distanceTo(titan) < 16) shake(0.4F);
+            }
+            state.lastStep = step;
+            // petals drifting down around him
+            var random = titan.getRandom();
+            for (int i = 0; i < ZombieGraphics.pick(0, 1, 2); i++) {
+                titan.level().addParticle(net.minecraft.core.particles.ParticleTypes.CHERRY_LEAVES,
+                        titan.getX() + (random.nextDouble() - 0.5) * 18, titan.getY() + 8 + random.nextDouble() * 3,
+                        titan.getZ() + (random.nextDouble() - 0.5) * 18, 0, 0, 0);
+            }
             // He only counts as leaping if he really took off (standing still with no AI doesn't)
             if (!titan.onGround()) {
                 if (state.air > 0 || titan.getY() - titan.yo > 0.25) state.air++;

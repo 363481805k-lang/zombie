@@ -255,7 +255,7 @@ public class BloomTitanModel {
                     ZombieEvolution.MODID, folder + MATERIALS[i] + ".png"))),
                     glows ? net.minecraft.client.renderer.LightTexture.FULL_BRIGHT : light, overlay,
                     glows ? -1 : tint);
-            if (heat > 0 && (MATERIALS[i].equals("bark") || MATERIALS[i].equals("bone")
+            if (heat > 0 && ZombieGraphics.pick(0, 1, 1) > 0 && (MATERIALS[i].equals("bark") || MATERIALS[i].equals("bone")
                     || MATERIALS[i].equals("flesh") || MATERIALS[i].equals("vine"))) {
                 roots[i].render(pose, buffers.getBuffer(RenderType.eyes(ResourceLocation.fromNamespaceAndPath(
                         ZombieEvolution.MODID, "textures/boss/embers.png"))),
@@ -274,24 +274,44 @@ public class BloomTitanModel {
         ModelPart torso = root.getChild("torso"), head = torso.getChild("head"), rose = head.getChild("rose");
         ModelPart right = torso.getChild("armR"), left = torso.getChild("armL");
         float age = titan.tickCount + partial;
-        float walk = titan.walkAnimation.position(partial) * 0.5F;
+        float walk = titan.walkAnimation.position(partial) * 0.55F;
         float speed = Math.min(1, titan.walkAnimation.speed(partial));
         float emerge = ZombieCutsceneClient.emerge(titan.getId(), partial); // -1 outside the cutscene
 
-        root.getChild("legR").xRot = Mth.cos(walk) * speed;
-        root.getChild("legL").xRot = -Mth.cos(walk) * speed;
-        torso.xRot += Mth.sin(age * 0.06F) * 0.04F;
-        head.zRot += Mth.sin(age * 0.045F) * 0.12F;
-        right.xRot = -Mth.cos(walk) * speed * 0.7F;
-        left.xRot = Mth.cos(walk) * speed * 0.7F;
+        // A walk that turns into a heavy, leaning charge as he picks up speed
+        float move = Math.min(1, speed * 2.5F); // 0 standing still
+        float run = Mth.clamp((speed - 0.2F) / 0.4F, 0, 1);
+        float cos = Mth.cos(walk), sin = Mth.sin(walk);
+        float stride = move * (0.55F + 0.45F * run);
+        ModelPart legR = root.getChild("legR"), legL = root.getChild("legL");
+        legR.xRot = cos * stride - 0.15F * run;
+        legL.xRot = -cos * stride - 0.15F * run;
+        // the knee folds while that leg swings forward
+        legR.getChild("shinR").xRot = Math.max(0, sin) * move * (0.7F + 0.9F * run) + 0.15F * run;
+        legL.getChild("shinL").xRot = Math.max(0, -sin) * move * (0.7F + 0.9F * run) + 0.15F * run;
+        float drop = cos * cos * (1.0F + 2.0F * run) * move; // sinks as each foot lands
+        legR.y += drop;
+        legL.y += drop;
+        torso.y += drop;
+        torso.xRot += Mth.sin(age * 0.06F) * 0.04F + 0.4F * run;
+        torso.yRot += cos * 0.2F * move; // shoulders twist against the hips
+        torso.zRot += sin * 0.07F * move;
+        head.xRot -= 0.3F * run; // eyes stay on you
+        head.yRot -= cos * 0.15F * move;
+        head.zRot += Mth.sin(age * 0.045F) * 0.12F * (1 - run);
+        right.xRot = -cos * move * (0.6F + 0.5F * run) - 0.25F * run;
+        left.xRot = cos * move * (0.6F + 0.5F * run) - 0.25F * run;
+        right.zRot += 0.2F * run;
+        left.zRot -= 0.2F * run;
+        right.getChild("foreR").xRot -= run * (0.8F + Math.max(0, cos) * 0.4F);
+        left.getChild("foreL").xRot -= run * (0.8F + Math.max(0, -cos) * 0.4F);
+        for (int i = 0; i < 8; i++) torso.getChild("tvine" + i).xRot += 0.5F * run; // vines stream behind
 
         float beat = 1 + Math.max(0, Mth.sin(age * 0.3F)) * 0.18F; // the heart thumps
         ModelPart heart = torso.getChild("beat");
         heart.xScale = beat;
         heart.yScale = beat;
         heart.zScale = beat;
-        root.getChild("legR").getChild("shinR").xRot = Math.max(0, Mth.sin(walk)) * speed * 0.7F;
-        root.getChild("legL").getChild("shinL").xRot = Math.max(0, -Mth.sin(walk)) * speed * 0.7F;
         for (int i = 0; i < 8; i++) { // vines sway
             torso.getChild("tvine" + i).xRot += Mth.sin(age * 0.07F + i) * 0.08F;
         }

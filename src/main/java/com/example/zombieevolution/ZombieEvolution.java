@@ -124,6 +124,13 @@ public class ZombieEvolution {
                 || type == MobSpawnType.PATROL || type == MobSpawnType.JOCKEY;
         boolean allowed = event.getEntity() instanceof Zombie
                 && !(event.getEntity() instanceof ZombifiedPiglin);
+        // While the Titan lives, the only new zombies are the ones he calls (eggs and commands still work)
+        if (allowed && type != MobSpawnType.SPAWN_EGG && type != MobSpawnType.COMMAND
+                && event.getLevel().getLevel().dimension() == Level.OVERWORLD
+                && ZombieBoss.alive()) {
+            event.setSpawnCancelled(true);
+            return;
+        }
         if (type == MobSpawnType.NATURAL && allowed
                 && event.getLevel().getLevel().dimension() == Level.OVERWORLD
                 && event.getLevel().canSeeSky(event.getEntity().blockPosition())) {
@@ -184,7 +191,8 @@ public class ZombieEvolution {
         MinecraftServer server = event.getServer();
         ServerLevel level = server.overworld();
         if (server.getTickCount() % 100 != 0 || level.getDifficulty() == Difficulty.PEACEFUL
-                || !level.getGameRules().getBoolean(GameRules.RULE_DOMOBSPAWNING)) return;
+                || !level.getGameRules().getBoolean(GameRules.RULE_DOMOBSPAWNING)
+                || ZombieBoss.alive()) return;
 
         boolean day = level.getDayTime() % 24000L < 13000L;
         // Every 4th night is a horde night

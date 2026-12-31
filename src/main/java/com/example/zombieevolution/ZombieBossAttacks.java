@@ -35,6 +35,7 @@ import net.neoforged.neoforge.network.event.RegisterPayloadHandlersEvent;
 public class ZombieBossAttacks {
     // Kinds of vine attack
     static final int SNARE = 0, WALL = 1, HANDS = 2, TENDRIL = 3, SUMMON = 4;
+    static final int POSE = 5; // a body animation for one of the ZombieBossMoves
     // Stages of one attack
     static final int WARN = 0, DRAG = 1, HOLD = 2, RELEASE = 3;
 
@@ -45,9 +46,8 @@ public class ZombieBossAttacks {
     private static final int SNEAK_TAPS = 6, JUMP_TAPS = 5;
     private static final double RANGE = 32;
 
-    private static final int SUMMON_EVERY = 360;
-    private static final int SUMMON_COUNT = 4;
-    private static final int MAX_MINIONS = 8;
+    private static final int SUMMON_EVERY = 900; // 45 seconds, whatever his health
+    private static final int MAX_MINIONS = 6;
     private static final int RISE = 60;
     private static final double DEPTH = 2.1;
     private static final String MINION = "bloomMinion", RISING = "bloomMinionFloor";
@@ -99,7 +99,7 @@ public class ZombieBossAttacks {
 
     static void register(IEventBus modBus) {
         modBus.addListener((RegisterPayloadHandlersEvent event) -> {
-            var registrar = event.registrar("2");
+            var registrar = event.registrar("3");
             registrar.playToClient(Vine.TYPE, Vine.CODEC,
                     (payload, context) -> ZombieVineRenderer.receive(payload));
             registrar.playToServer(Struggle.TYPE, Struggle.CODEC, (payload, context) -> {
@@ -113,6 +113,7 @@ public class ZombieBossAttacks {
         NeoForge.EVENT_BUS.addListener(ZombieBossAttacks::serverTick);
         NeoForge.EVENT_BUS.addListener((net.neoforged.neoforge.event.server.ServerStoppedEvent event) -> {
             lashes.clear();
+            ZombieBossMoves.clear();
             rising.clear();
         });
     }
@@ -125,6 +126,7 @@ public class ZombieBossAttacks {
         if (!ZombieBoss.isBoss(zombie) || !zombie.isAlive() || zombie.isNoAi()) return;
 
         temper(level, zombie);
+        ZombieBossHearts.tick(level, zombie);
         if (zombie.tickCount % 2 != 0) return;
         List<ServerPlayer> targets = level.players().stream()
                 .filter(p -> fair(p) && p.distanceTo(zombie) < RANGE).toList();
@@ -139,10 +141,18 @@ public class ZombieBossAttacks {
         float delay = ZombiePhase.delay(zombie);
         if (now >= data.getLong("bloomNextAttack")) {
             data.putLong("bloomNextAttack", now + Math.max(30, Math.round(ATTACK_EVERY * delay)));
-            attack(level, zombie, targets);
+            // Sometimes a vine attack, otherwise one of the six others, never the same twice running
+            if (!ZombieBossMoves.busy()) {
+                int last = data.getInt("bloomLastMove") - 1;
+                int pick = level.random.nextInt(ZombieBossMoves.COUNT + 4);
+                if (pick == last) pick = (pick + 1) % (ZombieBossMoves.COUNT + 4);
+                data.putInt("bloomLastMove", pick + 1);
+                if (pick < ZombieBossMoves.COUNT) ZombieBossMoves.start(level, zombie, targets, pick);
+                else attack(level, zombie, targets);
+            }
         }
         if (now >= data.getLong("bloomNextSummon") && !ZombiePhase.exhausted(zombie)) {
-            data.putLong("bloomNextSummon", now + Math.round(SUMMON_EVERY * delay));
+            data.putLong("bloomNextSummon", now + SUMMON_EVERY);
             summon(level, zombie, targets);
         }
     }
@@ -160,10 +170,10 @@ public class ZombieBossAttacks {
             int before = data.getInt("bloomMood");
             if (mood > before) { // health only goes down, so this only counts up
                 data.putInt("bloomMood", mood);
-                String text = mood == 13 ? "The Titan is crumbling! Finish him!"
+                String text = mood == 13 ? "The OverGrowth is crumbling! Finish him!"
                         : mood == 12 ? "THE BLOOM TITAN IS IN A FRENZY!"
-                        : mood == 11 ? "The Titan's body splits and burns!"
-                        : "The Titan grows angrier...";
+                        : mood == 11 ? "The OverGrowth's body splits and burns!"
+                        : "The OverGrowth grows angrier...";
                 for (ServerPlayer player : level.players()) {
                     if (player.distanceTo(boss) < 64) player.displayClientMessage(Component.literal(text), false);
                 }
@@ -175,6 +185,10 @@ public class ZombieBossAttacks {
         }
         if (boss.tickCount % 4 != 0) return;
         Vec3 chest = boss.position().add(0, 3.5, 0);
+        if (boss.isOnFire()) { // small flames around him, so you can still see him
+            burst(level, ParticleTypes.FLAME, chest, 10, 1.0);
+            burst(level, ParticleTypes.SMOKE, chest, 3, 1.0);
+        }
         if (ZombiePhase.exhausted(boss)) {
             burst(level, ParticleTypes.LARGE_SMOKE, chest, 3, 1.0);
         } else if (ZombiePhase.burnt(boss)) {
@@ -187,7 +201,7 @@ public class ZombieBossAttacks {
         level.sendParticles(type, at.x, at.y, at.z, count, spread, spread * 1.5, spread, 0.02);
     }
 
-    private static boolean fair(ServerPlayer player) {
+    static boolean fair(ServerPlayer player) {
         return player.isAlive() && !player.isCreative() && !player.isSpectator();
     }
 
@@ -277,6 +291,7 @@ public class ZombieBossAttacks {
     }
 
     private static void serverTick(ServerTickEvent.Post event) {
+        ZombieBossMoves.tick();
         for (var it = lashes.iterator(); it.hasNext();) {
             Lash lash = it.next();
             if (!tickLash(lash)) {
@@ -375,11 +390,12 @@ public class ZombieBossAttacks {
             aim = lash.age < lash.windup / 2 ? player.position()
                     : new Vec3(data.getDouble("bloomAimX"), player.getY(), data.getDouble("bloomAimZ"));
         }
+        if (lash.kind == TENDRIL) aim = lash.spot = player.position(); // they follow you: no escape
         if (lash.age % 3 == 0) {
             ParticleOptions mark = lash.kind == TENDRIL ? ParticleTypes.FLAME : ParticleTypes.HAPPY_VILLAGER;
-            for (int i = 0; i < 14; i++) {
-                double a = i * Math.PI / 7;
-                level.sendParticles(mark, aim.x + Math.cos(a) * 1.4, aim.y + 0.15, aim.z + Math.sin(a) * 1.4,
+            for (int i = 0; i < 28; i++) {
+                double a = i * Math.PI / 14;
+                level.sendParticles(mark, aim.x + Math.cos(a) * 2.4, aim.y + 0.15, aim.z + Math.sin(a) * 2.4,
                         1, 0, 0, 0, 0);
             }
         }
@@ -387,11 +403,13 @@ public class ZombieBossAttacks {
 
         sound(level, aim, SoundEvents.EVOKER_FANGS_ATTACK, 2.0F, 0.6F);
         level.sendParticles(new BlockParticleOption(ParticleTypes.BLOCK, Blocks.ROOTED_DIRT.defaultBlockState()),
-                aim.x, aim.y + 0.2, aim.z, 60, 0.7, 0.3, 0.7, 0.2);
+                aim.x, aim.y + 0.2, aim.z, 200, 1.5, 0.8, 1.5, 0.3);
+        level.sendParticles(ParticleTypes.EXPLOSION, aim.x, aim.y + 1, aim.z, 4, 1.2, 0.5, 1.2, 0);
         double dx = player.getX() - aim.x, dz = player.getZ() - aim.z;
-        if (dx * dx + dz * dz > 1.5 * 1.5 || Math.abs(player.getY() - aim.y) > 2.5) return false; // dodged
+        if (lash.kind != TENDRIL && (dx * dx + dz * dz > 2.4 * 2.4 || Math.abs(player.getY() - aim.y) > 2.5)) return false; // dodged
 
         if (lash.kind == TENDRIL) { // one heavy stab that throws you back
+            player.invulnerableTime = 0;
             hurt(level, lash, 7);
             Vec3 away = player.position().subtract(lash.boss.position()).multiply(1, 0, 1).normalize();
             player.push(away.x * 1.3, 0.55, away.z * 1.3);
@@ -415,9 +433,9 @@ public class ZombieBossAttacks {
     }
 
     private static void summon(ServerLevel level, Zombie boss, List<ServerPlayer> targets) {
-        int alive = level.getEntitiesOfClass(Zombie.class, boss.getBoundingBox().inflate(40),
+        int alive = level.getEntitiesOfClass(Zombie.class, boss.getBoundingBox().inflate(64),
                 z -> z.isAlive() && z.getPersistentData().getBoolean(MINION)).size();
-        int wanted = Math.min(SUMMON_COUNT, MAX_MINIONS - alive);
+        int wanted = MAX_MINIONS - alive;
         if (wanted > 0) { // raises his arms to call them
             PacketDistributor.sendToPlayersTrackingEntity(boss, new Vine(boss.getId(), -1, SUMMON * 10, 0, 0, 0));
         }
@@ -437,6 +455,7 @@ public class ZombieBossAttacks {
             zombie.getPersistentData().putInt("bloomDug", 0);
             zombie.setNoAi(true);
             zombie.setInvulnerable(true);
+            zombie.getAttribute(Attributes.SPAWN_REINFORCEMENTS_CHANCE).setBaseValue(0);
             rising.add(zombie);
             level.addFreshEntity(zombie);
             sound(level, Vec3.atBottomCenterOf(floor), SoundEvents.WARDEN_EMERGE, 1.0F, 1.5F);
@@ -445,7 +464,7 @@ public class ZombieBossAttacks {
     }
 
     // Solid ground with room to stand, close to the given height
-    private static BlockPos floor(ServerLevel level, BlockPos near) {
+    static BlockPos floor(ServerLevel level, BlockPos near) {
         for (int y = 3; y >= -4; y--) {
             BlockPos pos = near.above(y);
             if (!level.getBlockState(pos.below()).getCollisionShape(level, pos.below()).isEmpty()

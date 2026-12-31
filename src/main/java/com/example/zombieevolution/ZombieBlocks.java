@@ -36,7 +36,7 @@ public class ZombieBlocks {
             () -> new FlowerBlock(MobEffects.HUNGER, 6.0F, Properties.of().noCollission().instabreak()
                     .sound(SoundType.GRASS).pushReaction(PushReaction.DESTROY)));
     static final DeferredBlock<CarpetBlock> LITTER = BLOCKS.register("petal_litter",
-            () -> new CarpetBlock(Properties.of().instabreak().sound(SoundType.MOSS_CARPET)
+            () -> new CarpetBlock(Properties.of().noOcclusion().instabreak().sound(SoundType.MOSS_CARPET)
                     .pushReaction(PushReaction.DESTROY)));
 
     // Arena stonework

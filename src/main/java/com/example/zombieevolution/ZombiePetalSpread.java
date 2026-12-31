@@ -25,9 +25,12 @@ public class ZombiePetalSpread {
     private static final int RADIUS = 500;
     private static final int DEPTH = 16;       // how far below the ground it reaches
     private static final int ARENA = 28;       // the arena itself is left alone
-    private static final long BUDGET = 10_000_000L; // nanoseconds of work per tick
+    private static final long BUDGET = 4_000_000L; // nanoseconds of work per tick
 
     private final LinkedHashSet<Long> waiting = new LinkedHashSet<>();
+
+    private ChunkPos current; // the chunk being changed, a column at a time
+    private int column;
 
     ZombiePetalSpread() {
         NeoForge.EVENT_BUS.addListener(this::tick);
@@ -38,6 +41,7 @@ public class ZombiePetalSpread {
         BlockPos center = ZombieBoss.arenaCenter(level);
         if (center == null) {
             waiting.clear();
+            current = null;
             return;
         }
         Done done = level.getDataStorage().computeIfAbsent(
@@ -51,43 +55,49 @@ public class ZombiePetalSpread {
                     for (int z = at.z - view; z <= at.z + view; z++) {
                         double dx = x * 16 + 8 - center.getX(), dz = z * 16 + 8 - center.getZ();
                         long key = ChunkPos.asLong(x, z);
-                        if (dx * dx + dz * dz <= RADIUS * RADIUS && !done.chunks.contains(key)) waiting.add(key);
+                        if (dx * dx + dz * dz <= RADIUS * RADIUS && !done.chunks.contains(key)
+                                && (current == null || key != current.toLong())) waiting.add(key);
                     }
                 }
             }
         }
 
         long start = System.nanoTime();
-        var queue = waiting.iterator();
-        while (queue.hasNext() && System.nanoTime() - start < BUDGET) {
-            long key = queue.next();
-            queue.remove();
-            ChunkPos chunk = new ChunkPos(key);
-            if (level.getChunkSource().getChunkNow(chunk.x, chunk.z) == null) continue; // queued again later
-            convert(level, chunk, center);
-            done.chunks.add(key);
-            done.setDirty();
+        while (System.nanoTime() - start < BUDGET) {
+            if (current == null) {
+                var queue = waiting.iterator();
+                if (!queue.hasNext()) return;
+                current = new ChunkPos(queue.next());
+                queue.remove();
+                column = 0;
+            }
+            if (level.getChunkSource().getChunkNow(current.x, current.z) == null) {
+                current = null; // unloaded: queued again later
+                continue;
+            }
+            convert(level, current.getMinBlockX() + (column >> 4), current.getMinBlockZ() + (column & 15), center);
+            if (++column == 256) {
+                done.chunks.add(current.toLong());
+                done.setDirty();
+                current = null;
+            }
         }
     }
 
-    private static void convert(ServerLevel level, ChunkPos chunk, BlockPos center) {
+    private static void convert(ServerLevel level, int x, int z, BlockPos center) {
         BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
-        for (int x = chunk.getMinBlockX(); x <= chunk.getMaxBlockX(); x++) {
-            for (int z = chunk.getMinBlockZ(); z <= chunk.getMaxBlockZ(); z++) {
-                int dx = x - center.getX(), dz = z - center.getZ();
-                if (dx * dx + dz * dz <= ARENA * ARENA) continue;
-                int top = level.getHeight(Heightmap.Types.WORLD_SURFACE, x, z);
-                int ground = top - 1; // look under trees and plants
-                while (ground > level.getMinBuildHeight()) {
-                    BlockState state = level.getBlockState(pos.set(x, ground, z));
-                    if (!state.isAir() && !state.is(BlockTags.LEAVES) && !state.is(BlockTags.LOGS)
-                            && !state.getCollisionShape(level, pos).isEmpty()) break;
-                    ground--;
-                }
-                for (int y = Math.max(level.getMinBuildHeight(), ground - DEPTH); y < top; y++) {
-                    change(level, pos.set(x, y, z));
-                }
-            }
+        int dx = x - center.getX(), dz = z - center.getZ();
+        if (dx * dx + dz * dz <= ARENA * ARENA) return;
+        int top = level.getHeight(Heightmap.Types.WORLD_SURFACE, x, z);
+        int ground = top - 1; // look under trees and plants
+        while (ground > level.getMinBuildHeight()) {
+            BlockState state = level.getBlockState(pos.set(x, ground, z));
+            if (!state.isAir() && !state.is(BlockTags.LEAVES) && !state.is(BlockTags.LOGS)
+                    && !state.getCollisionShape(level, pos).isEmpty()) break;
+            ground--;
+        }
+        for (int y = Math.max(level.getMinBuildHeight(), ground - DEPTH); y < top; y++) {
+            change(level, pos.set(x, y, z));
         }
     }
 

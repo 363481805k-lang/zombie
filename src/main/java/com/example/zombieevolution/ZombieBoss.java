@@ -36,8 +36,10 @@ public class ZombieBoss {
     private static final String BURNING = "realFire";
     private static final String IGNITE = "igniteMe";
     private static final int BOSS_DAY = 100;
+    // 1250 effective health. Minecraft caps max health at 1024, so he keeps 1000 and takes less damage
+    static final float TOUGHNESS = 1000.0F / 1250.0F;
 
-    private final ServerBossEvent bar = new ServerBossEvent(Component.literal("The Bloom Titan"),
+    private final ServerBossEvent bar = new ServerBossEvent(Component.literal("The OverGrowth"),
             BossEvent.BossBarColor.RED, BossEvent.BossBarOverlay.PROGRESS);
 
     ZombieBoss() {
@@ -46,6 +48,7 @@ public class ZombieBoss {
         NeoForge.EVENT_BUS.addListener(this::onServerTick);
         NeoForge.EVENT_BUS.addListener(this::commands);
         NeoForge.EVENT_BUS.addListener(this::testCommands);
+        NeoForge.EVENT_BUS.addListener(this::onLeave);
     }
 
     static boolean isBoss(Entity entity) {
@@ -107,8 +110,38 @@ public class ZombieBoss {
                 .withClickEvent(new net.minecraft.network.chat.ClickEvent(
                         net.minecraft.network.chat.ClickEvent.Action.SUGGEST_COMMAND,
                         "/execute in minecraft:overworld run tp @s " + coords)));
-        source.sendSuccess(() -> Component.literal("The Bloom Titan's arena is at ").append(link), false);
+        source.sendSuccess(() -> Component.literal("The OverGrowth's arena is at ").append(link), false);
         return 1;
+    }
+
+    // Dead or discarded (not merely unloaded) ends the spawn lock
+    private void onLeave(net.neoforged.neoforge.event.entity.EntityLeaveLevelEvent event) {
+        var reason = event.getEntity().getRemovalReason();
+        if (event.getLevel() instanceof ServerLevel level && isBoss(event.getEntity())
+                && reason != null && reason.shouldDestroy()) {
+            setAlive(level, false);
+            ZombieBossHearts.remove(level, (Zombie) event.getEntity());
+        }
+    }
+
+    private static BossData data(ServerLevel level) {
+        return level.getServer().overworld().getDataStorage().computeIfAbsent(
+                new SavedData.Factory<>(BossData::new, BossData::load), "zombieevolution_boss");
+    }
+
+    // A copy of the saved flag: world generation asks from another thread
+    private static volatile boolean bossAlive;
+
+    static boolean alive() {
+        return bossAlive;
+    }
+
+    private static void setAlive(ServerLevel level, boolean alive) {
+        bossAlive = alive;
+        BossData data = data(level);
+        if (data.alive == alive) return;
+        data.alive = alive;
+        data.setDirty();
     }
 
     // Null until the arena is built
@@ -172,6 +205,7 @@ public class ZombieBoss {
         }
         // In his last 10% he is falling apart and takes double damage
         if (!event.isCanceled() && ZombiePhase.exhausted(boss)) event.setAmount(event.getAmount() * 2);
+        if (!event.isCanceled()) event.setAmount(event.getAmount() * TOUGHNESS);
     }
 
     private static boolean enchanted(Zombie boss, net.minecraft.world.item.ItemStack weapon,
@@ -195,10 +229,15 @@ public class ZombieBoss {
             // Nothing else keeps it alight, not even the arena's fires
             if (zombie.isOnFire() && zombie.level().getGameTime() >= data.getLong(BURN_UNTIL)) zombie.clearFire();
             if (ZombieCutscene.interrupted(zombie)) ZombieCutscene.finish(zombie); // game closed mid-scene
+            if (zombie.tickCount % 20 == 0) zombie.setCustomName(Component.literal("The OverGrowth")); // older saves
             if (zombie.tickCount % 20 == 0) { // Titans saved by an older version grow to the new size
                 zombie.getAttribute(Attributes.SCALE).addOrReplacePermanentModifier(new AttributeModifier(
                         ResourceLocation.fromNamespaceAndPath(ZombieEvolution.MODID, "boss"),
                         SIZE - 1, AttributeModifier.Operation.ADD_VALUE));
+            }
+            if (zombie.tickCount % 20 == 0 && zombie.isAlive() && zombie.level() instanceof ServerLevel here) {
+                zombie.getAttribute(Attributes.SPAWN_REINFORCEMENTS_CHANCE).setBaseValue(0);
+                setAlive(here, true); // also covers Titans from older saves and /bloom summon
             }
             bar.setProgress(zombie.getHealth() / zombie.getMaxHealth());
             bar.setVisible(zombie.isAlive());
@@ -213,6 +252,7 @@ public class ZombieBoss {
 
     private void onServerTick(ServerTickEvent.Post event) {
         ServerLevel level = event.getServer().overworld();
+        bossAlive = data(level).alive;
         if (event.getServer().getTickCount() % 10 != 0 || level.players().isEmpty()
                 || level.getDifficulty() == Difficulty.PEACEFUL
                 || level.getDayTime() / 24000L < BOSS_DAY) return;
@@ -244,9 +284,10 @@ public class ZombieBoss {
             if (boss == null) return;
             ZombieCutscene.start(level, center, boss, player);
             saved.spawned = true;
+            saved.alive = true;
             saved.setDirty();
             event.getServer().getPlayerList().broadcastSystemMessage(Component.literal(
-                    "The Bloom Titan has awoken. Only Fire Aspect and Flame can hurt it."), false);
+                    "The OverGrowth has awoken. Only Fire Aspect and Flame can hurt it."), false);
             return;
         }
     }
@@ -352,17 +393,18 @@ public class ZombieBoss {
         boss.getAttribute(Attributes.KNOCKBACK_RESISTANCE).setBaseValue(1);
         boss.setHealth(1000);
         boss.setPersistenceRequired();
-        boss.setCustomName(Component.literal("The Bloom Titan"));
+        boss.setCustomName(Component.literal("The OverGrowth"));
         return boss;
     }
 
     static class BossData extends SavedData {
-        boolean spawned;
+        boolean spawned, alive;
         BlockPos center; // null until the arena is built
 
         static BossData load(CompoundTag tag, HolderLookup.Provider registries) {
             BossData data = new BossData();
             data.spawned = tag.getBoolean("spawned");
+            data.alive = tag.getBoolean("alive");
             if (tag.contains("center")) data.center = BlockPos.of(tag.getLong("center"));
             return data;
         }
@@ -370,6 +412,7 @@ public class ZombieBoss {
         @Override
         public CompoundTag save(CompoundTag tag, HolderLookup.Provider registries) {
             tag.putBoolean("spawned", spawned);
+            tag.putBoolean("alive", alive);
             if (center != null) tag.putLong("center", center.asLong());
             return tag;
         }

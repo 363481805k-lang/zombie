@@ -29,6 +29,7 @@ import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.IEventBus;
 import net.neoforged.fml.common.Mod;
 import net.neoforged.neoforge.client.event.EntityRenderersEvent;
+import net.minecraft.client.Minecraft;
 import net.neoforged.neoforge.client.event.RenderLivingEvent;
 import net.neoforged.neoforge.common.NeoForge;
 
@@ -37,6 +38,7 @@ public class ZombieLooks {
     public ZombieLooks(IEventBus modBus) {
         ZombieCutsceneClient.init();
         ZombieVineRenderer.init();
+        ZombieGraphics.init();
         modBus.addListener(this::addLayers);
         NeoForge.EVENT_BUS.addListener(this::distort);
         NeoForge.EVENT_BUS.addListener(this::bossBar);
@@ -130,7 +132,7 @@ public class ZombieLooks {
 
     // Replaces the Titan's normal boss bar with one overrun by vines
     private void bossBar(net.neoforged.neoforge.client.event.CustomizeGuiOverlayEvent.BossEventProgress event) {
-        if (!event.getBossEvent().getName().getString().equals("The Bloom Titan")) return;
+        if (!event.getBossEvent().getName().getString().equals("The OverGrowth")) return;
         event.setCanceled(true);
         event.setIncrement(36);
         net.minecraft.client.gui.GuiGraphics g = event.getGuiGraphics();
@@ -141,6 +143,33 @@ public class ZombieLooks {
         // vine frame drawn over the health, with its window at (16, 13)
         g.blit(own("gui/bloom_bar"), x - 16, y - 9, 0, 0, 214, 32, 214, 32);
         g.drawCenteredString(font, event.getBossEvent().getName(), x + width / 2, y - 11, 0xFFD8E388);
+        overgrow(g, x + width / 2, y - 11, font.width(event.getBossEvent().getName()));
+    }
+
+    // Vines creeping over most of the name, leaving gaps so it can still be made out
+    private static void overgrow(net.minecraft.client.gui.GuiGraphics g, int middle, int top, int width) {
+        g.pose().pushPose();
+        g.pose().translate(0, 0, 1); // above the letters
+        int left = middle - width / 2 - 5, right = middle + width / 2 + 5;
+        for (int px = left; px < right; px++) { // two stems weaving across the word
+            int a = top + 4 + (int) Math.round(Math.sin(px * 0.21) * 3);
+            int b = top + 4 + (int) Math.round(Math.sin(px * 0.33 + 2.5) * 3);
+            g.fill(px, a, px + 1, a + 2, 0xFF2F5A1E);
+            g.fill(px, b, px + 1, b + 1, 0xFF4E8A2C);
+        }
+        int strand = 0;
+        for (int px = left + 4; px < right - 3; px += 7, strand++) { // hanging tendrils and leaves
+            int length = 5 + strand * 5 % 5;
+            for (int i = 0; i < length; i++) {
+                int sway = i / 2 % 2;
+                g.fill(px + sway, top - 1 + i, px + sway + 1, top + i, 0xFF3D7024);
+            }
+            int leaf = top + strand * 3 % 6;
+            g.fill(px - 2, leaf, px + 1, leaf + 2, 0xFF5E9E33);
+            g.fill(px - 1, leaf - 1, px, leaf + 3, 0xFF5E9E33);
+            if (strand % 4 == 1) g.fill(px, top + length - 1, px + 2, top + length + 1, 0xFFB03060); // a bud
+        }
+        g.pose().popPose();
     }
 
     private void addLayers(EntityRenderersEvent.AddLayers event) {
@@ -156,6 +185,8 @@ public class ZombieLooks {
         if (!(event.getEntity() instanceof Zombie zombie)) return;
         if (boss(zombie)) { // the Titan has its own model
             event.setCanceled(true);
+            // Hides the big flame overlay drawn after this. Only the client's copy: he still burns on the server
+            zombie.setSharedFlagOnFire(false);
             if (!zombie.isInvisible()) {
                 BloomTitanModel.render(event.getPoseStack(), event.getMultiBufferSource(),
                         event.getPackedLight(), zombie, event.getPartialTick());
@@ -175,6 +206,12 @@ public class ZombieLooks {
         model.leftArm.visible = hang != 2;
 
         model.head.zRot = 0; // shared model, so reset each time
+        if (ZombieGraphics.zombies() == ZombieGraphics.Detail.NORMAL) { // a plain zombie
+            model.hat.zRot = 0;
+            model.rightArm.visible = true;
+            model.leftArm.visible = true;
+            return;
+        }
         if (zombie.deathTime == 0 && stage(zombie) > 0) animate(event, model, zombie);
 
         if (zombie.deathTime > 0 && !zombie.isBaby()) {
@@ -257,8 +294,7 @@ public class ZombieLooks {
         for (int i = 0; i < xs.length; i++) {
             for (int k = 0; k < 4 + i % 2; k++) {
                 float wiggle = (k % 2) * 0.5F;
-                draw(pose, vein, light, none, body, CubeListBuilder.create().texOffs(0, 0)
-                        .addBox(xs[i] + wiggle, start + direction * k, (i % 2) - 0.5F, 0.6F, 1.2F, 0.6F));
+                box(pose, vein, light, none, body, xs[i] + wiggle, start + direction * k, (i % 2) - 0.5F, 0.6F, 1.2F, 0.6F);
             }
         }
     }
@@ -271,29 +307,41 @@ public class ZombieLooks {
 
     private static void lump(PoseStack pose, VertexConsumer buffer, int light, int overlay,
                              ModelPart parent, float x, float y, float z, int size) {
-        draw(pose, buffer, light, overlay, parent,
-                CubeListBuilder.create().texOffs(0, 0).addBox(x, y, z, size, size, size));
+        box(pose, buffer, light, overlay, parent, x, y, z, size, size, size);
     }
 
     private static void spike(PoseStack pose, VertexConsumer buffer, int light, int overlay,
                               ModelPart parent, float x, float y, float z, int length) {
-        draw(pose, buffer, light, overlay, parent,
-                CubeListBuilder.create().texOffs(0, 0).addBox(x, y, z, 1, 1, length));
+        box(pose, buffer, light, overlay, parent, x, y, z, 1, 1, length);
+    }
+
+    private record Box(float x, float y, float z, float width, float height, float depth) { }
+
+    // Building a box is slow and drawing it is quick, so each shape is built once and kept
+    private static final java.util.Map<Box, ModelPart> BOXES = new java.util.LinkedHashMap<>(512, 0.75F, true) {
+        @Override
+        protected boolean removeEldestEntry(java.util.Map.Entry<Box, ModelPart> eldest) {
+            return size() > 8192;
+        }
+    };
+
+    // Rounded to a sixteenth of a pixel, too little to see, so that moving boxes reuse shapes
+    private static float snap(float value) {
+        return Math.round(value * 16) / 16.0F;
     }
 
     private static void box(PoseStack pose, VertexConsumer buffer, int light, int overlay, ModelPart parent,
                             float x, float y, float z, float width, float height, float depth) {
-        draw(pose, buffer, light, overlay, parent,
-                CubeListBuilder.create().texOffs(0, 0).addBox(x, y, z, width, height, depth));
-    }
-
-    private static void draw(PoseStack pose, VertexConsumer buffer, int light, int overlay,
-                             ModelPart parent, CubeListBuilder cube) {
-        MeshDefinition mesh = new MeshDefinition();
-        mesh.getRoot().addOrReplaceChild("growth", cube, PartPose.ZERO);
+        ModelPart part = BOXES.computeIfAbsent(
+                new Box(snap(x), snap(y), snap(z), snap(width), snap(height), snap(depth)), b -> {
+            MeshDefinition mesh = new MeshDefinition();
+            mesh.getRoot().addOrReplaceChild("growth", CubeListBuilder.create().texOffs(0, 0)
+                    .addBox(b.x(), b.y(), b.z(), b.width(), b.height(), b.depth()), PartPose.ZERO);
+            return LayerDefinition.create(mesh, 16, 16).bakeRoot();
+        });
         pose.pushPose();
         parent.translateAndRotate(pose);
-        LayerDefinition.create(mesh, 16, 16).bakeRoot().render(pose, buffer, light, overlay);
+        part.render(pose, buffer, light, overlay);
         pose.popPose();
     }
 
@@ -313,9 +361,8 @@ public class ZombieLooks {
             arm.zRot = 0;
             spike(pose, buffers.getBuffer(RenderType.entityCutoutNoCull(own("bone"))), light,
                     OverlayTexture.NO_OVERLAY, arm, side * 0.5F - 0.5F, -1, -0.5F, 1);
-            draw(pose, buffers.getBuffer(RenderType.entityCutoutNoCull(own("bone"))), light,
-                    OverlayTexture.NO_OVERLAY, arm, CubeListBuilder.create().texOffs(0, 0)
-                            .addBox(side * 0.5F - 0.5F, -1, -0.5F, 1, 7, 1));
+            box(pose, buffers.getBuffer(RenderType.entityCutoutNoCull(own("bone"))), light,
+                    OverlayTexture.NO_OVERLAY, arm, side * 0.5F - 0.5F, -1, -0.5F, 1, 7, 1);
             VertexConsumer joint = buffers.getBuffer(RenderType.entityCutoutNoCull(own("bone")));
             box(pose, joint, light, OverlayTexture.NO_OVERLAY, arm, side < 0 ? -0.5F : -2.0F, -1, -0.5F, 2.5F, 1, 1);
             VertexConsumer sinew = buffers.getBuffer(RenderType.entityCutoutNoCull(own("vein")));
@@ -374,7 +421,7 @@ public class ZombieLooks {
             ZombieModel<Zombie> m = getParentModel();
             java.util.Random r = new java.util.Random(zombie.getUUID().getLeastSignificantBits() ^ 99);
             ModelPart[] parts = {m.head, m.body, m.rightArm, m.leftArm, m.head, m.body, m.rightLeg, m.leftLeg};
-            for (int i = 0; i < Math.min(stage * 2, 24); i++) {
+            for (int i = 0; i < Math.min(stage * 2, ZombieGraphics.zombies() == ZombieGraphics.Detail.FULL ? 24 : 8); i++) {
                 ModelPart part = parts[i % parts.length];
                 // Head, chest or back, outer arms and legs
                 float x = part == m.head ? -4 + r.nextFloat() * 8 : -2 + r.nextFloat() * 4;
@@ -385,7 +432,7 @@ public class ZombieLooks {
 
                 VertexConsumer stem = buffers.getBuffer(RenderType.entityCutoutNoCull(own("stem")));
                 box(pose, stem, light, none, part, x - 0.2F, y, z - 0.2F, 0.4F, 3, 0.4F);  // vine
-                box(pose, stem, light, none, part, x - 1.4F, y + 1.6F, z - 0.15F, 1.2F, 0.6F, 0.3F); // leaf
+                if (ZombieGraphics.zombies() == ZombieGraphics.Detail.FULL) box(pose, stem, light, none, part, x - 1.4F, y + 1.6F, z - 0.15F, 1.2F, 0.6F, 0.3F); // leaf
                 VertexConsumer bloom = buffers.getBuffer(RenderType.entityCutoutNoCull(own(petal)));
                 box(pose, bloom, light, none, part, x - 1.6F, y - 0.5F, z - 0.25F, 3.2F, 1, 0.5F);
                 box(pose, bloom, light, none, part, x - 0.5F, y - 1.6F, z - 0.25F, 1, 3.2F, 0.5F);
@@ -399,8 +446,11 @@ public class ZombieLooks {
                            float limbSwing, float limbSwingAmount, float partialTick,
                            float age, float headYaw, float headPitch) {
             int stage = stage(zombie);
-            if (zombie.isInvisible()) return;
-            if (!zombie.isBaby()) gore(pose, buffers, light, zombie, age);
+            if (zombie.isInvisible() || ZombieGraphics.zombies() == ZombieGraphics.Detail.NORMAL) return;
+            // The tiny extras can't really be made out from far away
+            boolean near = Minecraft.getInstance().gameRenderer.getMainCamera().getPosition()
+                    .distanceToSqr(zombie.position()) < 32 * 32;
+            if (near && !zombie.isBaby()) gore(pose, buffers, light, zombie, age);
             if (stage > 0) {
                 getParentModel().renderToBuffer(pose,
                         buffers.getBuffer(RenderType.entityTranslucent(own("stage" + stage))),

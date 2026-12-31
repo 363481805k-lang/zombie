@@ -58,11 +58,15 @@ public class ZombieVineRenderer {
             ZombieBossAnimation.play(vine.boss(), ZombieBossAnimation.SUMMON, 0);
             return;
         }
+        if (vine.kind() == ZombieBossAttacks.POSE) { // x is the pose, y the warning time
+            ZombieBossAnimation.play(vine.boss(), (int) vine.x(), (int) vine.y());
+            return;
+        }
         boolean mine = mc.player != null && mc.player.getId() == vine.player();
         if (vine.stage() == ZombieBossAttacks.RELEASE) {
             Lash old = lashes.get(vine.player());
             if (old != null && old.vine.kind() == ZombieBossAttacks.TENDRIL) {
-                if (mine && mc.player.position().distanceToSqr(old.spot) < 4) ZombieBossAnimation.shake(1.8F);
+                if (mine && mc.player.position().distanceToSqr(old.spot) < 9) ZombieBossAnimation.shake(1.8F);
                 old.fading = 8; // leave the tendrils planted for a moment
             } else {
                 lashes.remove(vine.player());
@@ -152,6 +156,7 @@ public class ZombieVineRenderer {
             Entity victim = mc.level.getEntity(lash.vine.player());
             if (victim == null) continue;
             float age = lash.age + partial;
+            if (lash.vine.kind() == ZombieBossAttacks.TENDRIL && lash.fading == 0) lash.spot = victim.position();
             Vec3 feet = victim.getPosition(partial), middle = feet.add(0, 0.9, 0);
             Vec3 chest = boss.getPosition(partial).add(0, 3.9, 0);
             int kind = lash.vine.kind(), stage = lash.vine.stage();
@@ -221,11 +226,12 @@ public class ZombieVineRenderer {
     private static void rope(PoseStack pose, VertexConsumer out, Minecraft mc, Vec3 start, Vec3 end,
             float reach, double arch, double sway, float age, float thick) {
         Vec3 last = start;
-        for (int i = 1; i <= 18; i++) {
-            double t = i / 18.0 * reach;
+        int parts = ZombieGraphics.pick(8, 12, 18);
+        for (int i = 1; i <= parts; i++) {
+            double t = (double) i / parts * reach;
             double wave = Math.sin(t * 12 - age * 0.45) * sway * Math.sin(t * Math.PI);
             Vec3 next = start.lerp(end, t).add(wave, Math.sin(t * Math.PI) * arch + wave, wave);
-            piece(pose, out, mc, last, next, thick * (1.1F - (float) i / 18 * 0.5F));
+            piece(pose, out, mc, last, next, thick * (1.1F - (float) i / parts * 0.5F));
             last = next;
         }
     }
@@ -245,8 +251,8 @@ public class ZombieVineRenderer {
     }
 
     private static void thornPatch(PoseStack pose, VertexConsumer out, Minecraft mc, Vec3 middle, float age) {
-        for (int i = 0; i < 26; i++) {
-            double a = i * 2.4, r = 0.25 + (i % 7) * 0.22;
+        for (int i = 0; i < ZombieGraphics.pick(16, 30, 52); i++) {
+            double a = i * 2.4, r = 0.3 + (i % 9) * 0.3;
             Vec3 root = middle.add(Math.cos(a) * r, 0, Math.sin(a) * r);
             Vec3 bend = root.add(Math.cos(a + 1.7) * 0.35, 0.5 + (i % 3) * 0.3, Math.sin(a + 1.7) * 0.35);
             piece(pose, out, mc, root, bend, 1.1F);
@@ -258,10 +264,11 @@ public class ZombieVineRenderer {
     // Coils climbing round a body
     private static void coils(PoseStack pose, VertexConsumer out, Minecraft mc, Vec3 feet, float age) {
         Vec3 last = feet.add(0.55, 0, 0);
-        for (int i = 1; i <= 42; i++) {
-            double a = i * Math.PI / 6 + Math.sin(age * 0.2) * 0.2;
+        int parts = ZombieGraphics.pick(20, 30, 42);
+        for (int i = 1; i <= parts; i++) {
+            double a = i * 7 * Math.PI / parts + Math.sin(age * 0.2) * 0.2;
             double radius = 0.55 - 0.06 * Math.sin(age * 0.4 + i);
-            Vec3 next = feet.add(Math.cos(a) * radius, i / 42.0 * 1.45, Math.sin(a) * radius);
+            Vec3 next = feet.add(Math.cos(a) * radius, (double) i / parts * 1.45, Math.sin(a) * radius);
             piece(pose, out, mc, last, next, 0.8F);
             last = next;
         }
@@ -276,7 +283,7 @@ public class ZombieVineRenderer {
         pose.translate(from.x, from.y, from.z);
         pose.mulPose(Axis.YP.rotation((float) Math.atan2(d.x, d.z)));
         pose.mulPose(Axis.XP.rotation((float) -Math.asin(d.y / length)));
-        pose.scale(thick, thick, (float) (length * 2)); // the segment is half a block long
+        pose.scale(thick * 1.6F, thick * 1.6F, (float) (length * 2)); // the segment is half a block long
         segment.render(pose, out, LevelRenderer.getLightColor(mc.level, BlockPos.containing(from)),
                 OverlayTexture.NO_OVERLAY);
         pose.popPose();
