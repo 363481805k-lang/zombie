@@ -1,0 +1,9 @@
+{
+ "block.zombieevolution.zombie_petal_block": "Zombie Petal Block",
+ "block.zombieevolution.rot_moss": "Rot Moss",
+ "block.zombieevolution.rot_stem": "Vine-Choked Stem",
+ "block.zombieevolution.rotting_vine": "Rotting Vine",
+ "block.zombieevolution.rotting_bloom": "Rotting Bloom",
+ "block.zombieevolution.petal_litter": "Fallen Zombie Petals",
+ "itemGroup.zombieevolution": "Zombie Evolution"
+}

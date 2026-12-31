@@ -1,0 +1,16 @@
+{
+ "variants": {
+  "axis=y": {
+   "model": "zombieevolution:block/rot_stem"
+  },
+  "axis=z": {
+   "model": "zombieevolution:block/rot_stem_horizontal",
+   "x": 90
+  },
+  "axis=x": {
+   "model": "zombieevolution:block/rot_stem_horizontal",
+   "x": 90,
+   "y": 90
+  }
+ }
+}

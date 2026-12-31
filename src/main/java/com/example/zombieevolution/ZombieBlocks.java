@@ -1,0 +1,53 @@
+package com.example.zombieevolution;
+
+import net.minecraft.core.registries.Registries;
+import net.minecraft.network.chat.Component;
+import net.minecraft.world.effect.MobEffects;
+import net.minecraft.world.item.CreativeModeTab;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.CarpetBlock;
+import net.minecraft.world.level.block.FlowerBlock;
+import net.minecraft.world.level.block.RotatedPillarBlock;
+import net.minecraft.world.level.block.SoundType;
+import net.minecraft.world.level.block.VineBlock;
+import net.minecraft.world.level.block.state.BlockBehaviour.Properties;
+import net.minecraft.world.level.material.PushReaction;
+import net.neoforged.bus.api.IEventBus;
+import net.neoforged.neoforge.registries.DeferredBlock;
+import net.neoforged.neoforge.registries.DeferredRegister;
+
+public class ZombieBlocks {
+    private static final DeferredRegister.Blocks BLOCKS = DeferredRegister.createBlocks(ZombieEvolution.MODID);
+    private static final DeferredRegister.Items ITEMS = DeferredRegister.createItems(ZombieEvolution.MODID);
+    private static final DeferredRegister<CreativeModeTab> TABS =
+            DeferredRegister.create(Registries.CREATIVE_MODE_TAB, ZombieEvolution.MODID);
+
+    static final DeferredBlock<Block> PETAL_BLOCK = BLOCKS.register("zombie_petal_block",
+            () -> new Block(Properties.of().strength(0.8F).sound(SoundType.WART_BLOCK)));
+    static final DeferredBlock<Block> ROT_MOSS = BLOCKS.register("rot_moss",
+            () -> new Block(Properties.of().strength(0.6F).sound(SoundType.MOSS)));
+    static final DeferredBlock<RotatedPillarBlock> ROT_STEM = BLOCKS.register("rot_stem",
+            () -> new RotatedPillarBlock(Properties.of().strength(2.0F).sound(SoundType.STEM)));
+    static final DeferredBlock<VineBlock> VINE = BLOCKS.register("rotting_vine",
+            () -> new VineBlock(Properties.of().noCollission().strength(0.2F).sound(SoundType.VINE)
+                    .replaceable().pushReaction(PushReaction.DESTROY)));
+    static final DeferredBlock<FlowerBlock> BLOOM = BLOCKS.register("rotting_bloom",
+            () -> new FlowerBlock(MobEffects.HUNGER, 6.0F, Properties.of().noCollission().instabreak()
+                    .sound(SoundType.GRASS).pushReaction(PushReaction.DESTROY)));
+    static final DeferredBlock<CarpetBlock> LITTER = BLOCKS.register("petal_litter",
+            () -> new CarpetBlock(Properties.of().instabreak().sound(SoundType.MOSS_CARPET)
+                    .pushReaction(PushReaction.DESTROY)));
+
+    static void register(IEventBus modBus) {
+        for (var block : BLOCKS.getEntries()) ITEMS.registerSimpleBlockItem(block);
+        TABS.register("blocks", () -> CreativeModeTab.builder()
+                .title(Component.translatable("itemGroup.zombieevolution"))
+                .icon(() -> new ItemStack(BLOOM.get()))
+                .displayItems((params, output) -> ITEMS.getEntries().forEach(item -> output.accept(item.get())))
+                .build());
+        BLOCKS.register(modBus);
+        ITEMS.register(modBus);
+        TABS.register(modBus);
+    }
+}

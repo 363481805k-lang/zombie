@@ -49,16 +49,17 @@ import net.neoforged.neoforge.event.tick.EntityTickEvent;
 public class ZombieEvolution {
     public static final String MODID = "zombieevolution";
 
-    // Settings you can change
-    private static final int DAYS_PER_STAGE = 10;
-    private static final int MAX_STAGE = Integer.MAX_VALUE; // never stops growing
-
     // Which stage each loaded zombie has already received
     private final Map<Zombie, Integer> applied = new WeakHashMap<>();
 
-    public ZombieEvolution() {
+    public ZombieEvolution(net.neoforged.bus.api.IEventBus modBus) {
+        ZombieBlocks.register(modBus);
+        ZombieCutscene.register(modBus);
         NeoForge.EVENT_BUS.addListener(this::onEntityTick);
         NeoForge.EVENT_BUS.addListener(this::onClimb);
+        new ZombieBoss();
+        new ZombieStages();
+        new ZombiePetalSpread();
         NeoForge.EVENT_BUS.addListener(this::onSplit);
         NeoForge.EVENT_BUS.addListener(this::onSunburn);
         NeoForge.EVENT_BUS.addListener(this::onHordeTick);
@@ -73,14 +74,13 @@ public class ZombieEvolution {
 
     private void onEntityTick(EntityTickEvent.Post event) {
         if (!(event.getEntity() instanceof Zombie zombie)) return;
-        if (zombie instanceof ZombifiedPiglin) return; // leave Nether piglins alone
+        if (zombie instanceof ZombifiedPiglin || ZombieBoss.isBoss(zombie)) return;
         if (!(zombie.level() instanceof ServerLevel level)) return;
         if (zombie.tickCount % 100 != 1) return; // on spawn/load, then every 5 seconds
 
         assignVariant(zombie);
 
-        long day = level.getServer().overworld().getDayTime() / 24000L;
-        int stage = (int) Math.min(day / DAYS_PER_STAGE, MAX_STAGE);
+        int stage = ZombieStages.stage(level.getServer());
         abilities(zombie, level, stage);
 
         int previous = applied.getOrDefault(zombie, -1);
@@ -95,10 +95,6 @@ public class ZombieEvolution {
 
     // Repeats every 5 seconds
     private void abilities(Zombie zombie, ServerLevel level, int stage) {
-        // Day 60: fire and lava no longer hurt them
-        if (stage >= 6) {
-            zombie.addEffect(new MobEffectInstance(MobEffects.FIRE_RESISTANCE, 200, 0, false, false));
-        }
         // Day 70: call nearby zombies to attack
         LivingEntity target = zombie.getTarget();
         if (stage >= 7 && target != null) {
@@ -112,7 +108,7 @@ public class ZombieEvolution {
 
     // Only zombies spawn by themselves in the Overworld
     private void onSplit(LivingDeathEvent event) {
-        if (event.getEntity() instanceof Zombie zombie && !zombie.isBaby()
+        if (event.getEntity() instanceof Zombie zombie && !zombie.isBaby() && !ZombieBoss.isBoss(zombie)
                 && zombie.level() instanceof ServerLevel level) {
             double x = zombie.getX(), y = zombie.getY() + 1.0, z = zombie.getZ();
             level.sendParticles(new BlockParticleOption(ParticleTypes.BLOCK,
@@ -225,7 +221,7 @@ public class ZombieEvolution {
     // Daylight no longer burns them (lava and fire blocks still do before day 60)
     private void onSunburn(EntityTickEvent.Post event) {
         if (event.getEntity() instanceof Zombie zombie && zombie.level() instanceof ServerLevel level
-                && zombie.isOnFire() && !zombie.isInLava() && level.isDay()
+                && zombie.isOnFire() && !zombie.isInLava() && !zombie.getPersistentData().getBoolean("realFire") && level.isDay()
                 && level.canSeeSky(BlockPos.containing(zombie.getX(), zombie.getEyeY(), zombie.getZ()))) {
             zombie.clearFire();
         }
@@ -235,7 +231,7 @@ public class ZombieEvolution {
     private void onClimb(EntityTickEvent.Post event) {
         if (event.getEntity() instanceof Zombie zombie && !zombie.level().isClientSide()
                 && applied.getOrDefault(zombie, 0) >= 2
-                && zombie.getTarget() != null && zombie.horizontalCollision) {
+                && !ZombieBoss.isBoss(zombie) && zombie.getTarget() != null && zombie.horizontalCollision) {
             Vec3 v = zombie.getDeltaMovement();
             zombie.setDeltaMovement(v.x, 0.2, v.z);
         }
@@ -262,7 +258,7 @@ public class ZombieEvolution {
     private void onServerTick(ServerTickEvent.Post event) {
         MinecraftServer server = event.getServer();
         if (server.getTickCount() % 100 != 0) return;
-        int stage = (int) Math.min(server.overworld().getDayTime() / 24000L / DAYS_PER_STAGE, MAX_STAGE);
+        int stage = ZombieStages.stage(server);
         if (lastStage >= 0 && stage > lastStage) {
             server.getPlayerList().broadcastSystemMessage(
                     Component.literal("The zombies have evolved! Stage " + stage), false);

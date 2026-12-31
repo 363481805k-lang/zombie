@@ -35,8 +35,10 @@ import net.neoforged.neoforge.common.NeoForge;
 @Mod(value = ZombieEvolution.MODID, dist = Dist.CLIENT)
 public class ZombieLooks {
     public ZombieLooks(IEventBus modBus) {
+        ZombieCutsceneClient.init();
         modBus.addListener(this::addLayers);
         NeoForge.EVENT_BUS.addListener(this::distort);
+        NeoForge.EVENT_BUS.addListener(this::bossBar);
         NeoForge.EVENT_BUS.addListener(this::endAnimation);
     }
 
@@ -119,6 +121,27 @@ public class ZombieLooks {
         if (animating.remove(event.getEntity().getId())) event.getPoseStack().popPose();
     }
 
+    static boolean boss(LivingEntity zombie) {
+        AttributeInstance size = zombie.getAttribute(Attributes.SCALE);
+        return size != null && size.getModifier(
+                ResourceLocation.fromNamespaceAndPath(ZombieEvolution.MODID, "boss")) != null;
+    }
+
+    // Replaces the Titan's normal boss bar with one overrun by vines
+    private void bossBar(net.neoforged.neoforge.client.event.CustomizeGuiOverlayEvent.BossEventProgress event) {
+        if (!event.getBossEvent().getName().getString().equals("The Bloom Titan")) return;
+        event.setCanceled(true);
+        event.setIncrement(36);
+        net.minecraft.client.gui.GuiGraphics g = event.getGuiGraphics();
+        net.minecraft.client.gui.Font font = net.minecraft.client.Minecraft.getInstance().font;
+        int x = event.getX(), y = event.getY(), width = 182;
+        g.fill(x, y + 4, x + width, y + 9, 0xFF2A1418); // empty health
+        g.fill(x, y + 4, x + (int) (width * event.getBossEvent().getProgress()), y + 9, 0xFF8E1430);
+        // vine frame drawn over the health, with its window at (16, 13)
+        g.blit(own("gui/bloom_bar"), x - 16, y - 9, 0, 0, 214, 32, 214, 32);
+        g.drawCenteredString(font, event.getBossEvent().getName(), x + width / 2, y - 11, 0xFFD8E388);
+    }
+
     private void addLayers(EntityRenderersEvent.AddLayers event) {
         ZombieRenderer renderer = event.getRenderer(EntityType.ZOMBIE);
         if (renderer != null) {
@@ -142,10 +165,17 @@ public class ZombieLooks {
         model.rightArm.visible = hang != 1;
         model.leftArm.visible = hang != 2;
 
+        if (boss(zombie)) { // huge muscles
+            scale(model.body, 1.7F, 1);
+            scale(model.rightArm, 2.0F, 1.15F);
+            scale(model.leftArm, 2.0F, 1.15F);
+            scale(model.rightLeg, 1.35F, 1);
+            scale(model.leftLeg, 1.35F, 1);
+        }
         model.head.zRot = 0; // shared model, so reset each time
         if (zombie.deathTime == 0 && stage(zombie) > 0) animate(event, model, zombie);
 
-        if (zombie.deathTime > 0 && !zombie.isBaby()) {
+        if (zombie.deathTime > 0 && !zombie.isBaby() && !boss(zombie)) {
             event.setCanceled(true); // replace the normal death with the split
             split(event, event.getRenderer(), model, zombie);
         }
@@ -284,8 +314,12 @@ public class ZombieLooks {
             draw(pose, buffers.getBuffer(RenderType.entityCutoutNoCull(own("bone"))), light,
                     OverlayTexture.NO_OVERLAY, arm, CubeListBuilder.create().texOffs(0, 0)
                             .addBox(side * 0.5F - 0.5F, -1, -0.5F, 1, 7, 1));
+            VertexConsumer joint = buffers.getBuffer(RenderType.entityCutoutNoCull(own("bone")));
+            box(pose, joint, light, OverlayTexture.NO_OVERLAY, arm, side < 0 ? -0.5F : -2.0F, -1, -0.5F, 2.5F, 1, 1);
+            VertexConsumer sinew = buffers.getBuffer(RenderType.entityCutoutNoCull(own("vein")));
+            box(pose, sinew, light, OverlayTexture.NO_OVERLAY, arm, side < 0 ? -0.5F : -2.0F, 0, -0.3F, 2.5F, 0.5F, 0.5F);
             arm.y = y + 7;
-            arm.x = x + side;
+            arm.x = x;
             arm.xRot = Mth.sin(age * 0.15F) * 0.35F;
             arm.zRot = -side * 0.15F;
             for (ResourceLocation texture : new ResourceLocation[] {
@@ -313,9 +347,9 @@ public class ZombieLooks {
             VertexConsumer flesh = buffers.getBuffer(RenderType.entityCutoutNoCull(own("flesh")));
             box(pose, flesh, light, none, m.body, -3, 6, -2.4F, 6, 4, 0.5F);              // day 10: torn belly
             if (s >= 7) box(pose, flesh, light, none, m.head, -2, -9.2F, -3, 4, 1.4F, 6);   // day 70: brain
+            flowers(pose, buffers, light, none, zombie, s);
             if (s < 2) return;
             VertexConsumer bone = buffers.getBuffer(RenderType.entityCutoutNoCull(own("bone")));
-            if (s >= 3) box(pose, bone, light, none, m.head, 1, -6, -5, 2.4F, 2.4F, 1);     // day 30: bulging eye
             if (s >= 5) for (int i = 0; i < 3; i++) {                                     // day 50: broken ribs
                 box(pose, bone, light, none, m.body, -5 + i, 2 + i * 2, -3.5F, 4, 0.7F, 1);
             }
@@ -332,6 +366,51 @@ public class ZombieLooks {
             }
         }
 
+        // Blooms take root on more of the body every 10 days, with vines around them
+        private void flowers(PoseStack pose, MultiBufferSource buffers, int light, int none,
+                             Zombie zombie, int stage) {
+            ZombieModel<Zombie> m = getParentModel();
+            java.util.Random r = new java.util.Random(zombie.getUUID().getLeastSignificantBits() ^ 99);
+            ModelPart[] parts = {m.head, m.body, m.rightArm, m.leftArm, m.head, m.body, m.rightLeg, m.leftLeg};
+            for (int i = 0; i < Math.min(stage * 2, 24); i++) {
+                ModelPart part = parts[i % parts.length];
+                // Head, chest or back, outer arms and legs
+                float x = part == m.head ? -4 + r.nextFloat() * 8 : -2 + r.nextFloat() * 4;
+                float y = part == m.head ? -8.6F + (i % 3) : r.nextFloat() * 9;
+                float z = part == m.head ? 4.4F : (r.nextBoolean() ? -2.4F : 2.4F); // never on the face
+                String petal = r.nextBoolean() ? "petal_red" : "petal_pink";
+                if (!part.visible) continue;
+
+                VertexConsumer stem = buffers.getBuffer(RenderType.entityCutoutNoCull(own("stem")));
+                box(pose, stem, light, none, part, x - 0.2F, y, z - 0.2F, 0.4F, 3, 0.4F);  // vine
+                box(pose, stem, light, none, part, x - 1.4F, y + 1.6F, z - 0.15F, 1.2F, 0.6F, 0.3F); // leaf
+                VertexConsumer bloom = buffers.getBuffer(RenderType.entityCutoutNoCull(own(petal)));
+                box(pose, bloom, light, none, part, x - 1.6F, y - 0.5F, z - 0.25F, 3.2F, 1, 0.5F);
+                box(pose, bloom, light, none, part, x - 0.5F, y - 1.6F, z - 0.25F, 1, 3.2F, 0.5F);
+                VertexConsumer pollen = buffers.getBuffer(RenderType.entityCutoutNoCull(own("pollen")));
+                box(pose, pollen, light, none, part, x - 0.5F, y - 0.5F, z - 0.45F, 1, 1, 0.9F);
+            }
+        }
+
+        // Muscle fibres, a mass of blooms, long vines and fallen petals
+        private void overgrowth(PoseStack pose, MultiBufferSource buffers, int light, Zombie zombie) {
+            ZombieModel<Zombie> m = getParentModel();
+            int none = LivingEntityRenderer.getOverlayCoords(zombie, 0);
+            m.renderToBuffer(pose, buffers.getBuffer(RenderType.entityTranslucent(own("torn"))), light, none);
+            flowers(pose, buffers, light, none, zombie, 12);
+            VertexConsumer stem = buffers.getBuffer(RenderType.entityCutoutNoCull(own("stem")));
+            for (int i = 0; i < 10; i++) {
+                float x = -4 + i * 0.85F;
+                box(pose, stem, light, none, m.body, x, -1 + (i % 3), 2.2F, 0.5F, 12, 0.5F);   // back vines
+                box(pose, stem, light, none, m.body, x, -4 - (i % 4), 0.5F, 0.4F, 5, 0.4F);    // shoulder stems
+                box(pose, stem, light, none, m.body, -4, 1 + i, -2.4F, 8, 0.4F, 0.3F);         // wrapping vines
+            }
+            VertexConsumer petals = buffers.getBuffer(RenderType.entityCutoutNoCull(own("petal_pink")));
+            for (int i = 0; i < 10; i++) {
+                box(pose, petals, light, none, m.body, -5 + i, -5 - (i % 4), 0, 1.6F, 0.4F, 1.6F);
+            }
+        }
+
         @Override
         public void render(PoseStack pose, MultiBufferSource buffers, int light, Zombie zombie,
                            float limbSwing, float limbSwingAmount, float partialTick,
@@ -339,6 +418,7 @@ public class ZombieLooks {
             int stage = stage(zombie);
             if (zombie.isInvisible()) return;
             if (!zombie.isBaby()) gore(pose, buffers, light, zombie, age);
+            if (boss(zombie)) overgrowth(pose, buffers, light, zombie);
             if (stage > 0) {
                 getParentModel().renderToBuffer(pose,
                         buffers.getBuffer(RenderType.entityTranslucent(own("stage" + stage))),

@@ -45,8 +45,7 @@ public class ZombieHearing implements VoicechatPlugin {
 
     private void alert(ServerPlayer player, boolean whisper) {
         if (player.isCreative() || player.isSpectator()) return;
-        long day = player.server.overworld().getDayTime() / 24000L;
-        int stage = (int) Math.min(day / 10, 10);
+        int stage = Math.min(ZombieStages.stage(player.server), 10);
         double range = whisper ? 6 : 24 + stage * 2; // hearing improves over time
 
         for (Zombie zombie : player.serverLevel().getEntitiesOfClass(Zombie.class,
