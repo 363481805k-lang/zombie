@@ -9,11 +9,14 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.RemotePlayer;
 import net.minecraft.client.resources.PlayerSkin;
 import net.minecraft.client.resources.sounds.SimpleSoundInstance;
+import net.minecraft.client.resources.sounds.SoundInstance;
 import net.minecraft.core.particles.BlockParticleOption;
 import net.minecraft.core.particles.DustParticleOptions;
 import net.minecraft.core.particles.ParticleTypes;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.sounds.SoundEvent;
 import net.minecraft.sounds.SoundEvents;
+import net.minecraft.sounds.SoundSource;
 import net.minecraft.util.Mth;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityType;
@@ -34,6 +37,12 @@ import net.neoforged.neoforge.common.NeoForge;
 final class SandwormIntro {
     private static final int WALK = 70, MAP = 105, AHEAD = 125, ZOOM = 215, TURN = 245;
     private static final int STORM_END = Sandworm.SCENE_END + 220;
+    // The drop is 10 seconds (200 ticks) into the song, so this lands it as you get control back
+    private static final int MUSIC_START = Sandworm.SCENE_END - 200;
+
+    private static SimpleSoundInstance theme;
+    private static Vec3 arena;
+    private static int wormGone;
 
     private static Sandworm.Intro scene;
     private static int time;
@@ -47,6 +56,7 @@ final class SandwormIntro {
 
     static void register() {
         NeoForge.EVENT_BUS.addListener(SandwormIntro::tick);
+        NeoForge.EVENT_BUS.addListener(SandwormIntro::musicTick);
         NeoForge.EVENT_BUS.addListener((MovementInputUpdateEvent event) -> {
             if (!watching()) return;
             var input = event.getInput();
@@ -71,6 +81,7 @@ final class SandwormIntro {
         });
         NeoForge.EVENT_BUS.addListener((ClientPlayerNetworkEvent.LoggingOut event) -> {
             if (watching()) restore(Minecraft.getInstance());
+            stopTheme();
             scene = null;
             camera = null;
         });
@@ -89,7 +100,9 @@ final class SandwormIntro {
     static void start(Sandworm.Intro intro) {
         Minecraft mc = Minecraft.getInstance();
         if (mc.player == null || mc.level == null) return;
+        stopTheme();
         scene = intro;
+        arena = Vec3.atBottomCenterOf(intro.temple());
         time = 0;
         spot = new Vec3(intro.x(), intro.y(), intro.z());
         ahead = Vec3.atBottomCenterOf(intro.temple()).subtract(spot).multiply(1, 0, 1);
@@ -121,6 +134,46 @@ final class SandwormIntro {
         mc.level.addEntity(actor);
     }
 
+    private static void playTheme(Minecraft mc) {
+        wormGone = 0;
+        theme = new SimpleSoundInstance(
+                ResourceLocation.fromNamespaceAndPath(ZombieEvolution.MODID, "worm_theme"),
+                SoundSource.RECORDS, 1.0F, 1.0F, SoundInstance.createUnseededRandom(),
+                true, 0, SoundInstance.Attenuation.NONE, 0, 0, 0, true);
+        mc.getSoundManager().play(theme);
+    }
+
+    private static void stopTheme() {
+        if (theme != null) Minecraft.getInstance().getSoundManager().stop(theme);
+        theme = null;
+    }
+
+    // Loops until the worm dies or despawns, you die or you get far away
+    private static void musicTick(ClientTickEvent.Post event) {
+        Minecraft mc = Minecraft.getInstance();
+        if (theme == null || mc.isPaused()) return;
+        if (mc.player == null || mc.level == null || !mc.player.isAlive()
+                || mc.player.distanceToSqr(arena) > 96 * 96) {
+            stopTheme();
+            return;
+        }
+        mc.getMusicManager().stopPlaying(); // keep vanilla music out of the way
+        if (watching()) return;
+        boolean alive = false;
+        for (Entity entity : mc.level.entitiesForRendering()) {
+            // the cutscene's own worm has a negative id
+            if (entity instanceof Sandworm real && real.getId() > 0) {
+                if (real.isDeadOrDying()) {
+                    stopTheme();
+                    return;
+                }
+                alive = true;
+            }
+        }
+        wormGone = alive ? 0 : wormGone + 1;
+        if (wormGone > 40) stopTheme();
+    }
+
     // The stand-in's part: walk, check the map, look up, turn away, turn back
     private static void act(RemotePlayer who) {
         boolean walking = time < WALK;
@@ -145,6 +198,7 @@ final class SandwormIntro {
             return;
         }
         time++;
+        if (time == MUSIC_START && mc.player.isAlive()) playTheme(mc);
         if (time >= STORM_END) {
             scene = null;
             return;
