@@ -57,6 +57,10 @@ public class ZombieBlocks {
             () -> new CarpetBlock(Properties.of().noOcclusion().instabreak().sound(SoundType.MOSS_CARPET)
                     .pushReaction(PushReaction.DESTROY)));
 
+    static final DeferredBlock<Block> ROTTED_SAND = BLOCKS.register("rotted_sand",
+            () -> new net.minecraft.world.level.block.ColoredFallingBlock(new net.minecraft.util.ColorRGBA(0xFF807048),
+                    Properties.of().strength(0.5F).sound(SoundType.SAND)));
+
     // Arena stonework
     static final DeferredBlock<Block> BRICKS = stone("bloom_bricks", 0);
     static final DeferredBlock<Block> CRACKED_BRICKS = stone("cracked_bloom_bricks", 0);

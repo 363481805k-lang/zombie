@@ -4,5 +4,8 @@ license="All Rights Reserved"
 
 [[mods]]
 modId="zombieevolution"
-version="3.17.0"
+version="3.22.0"
 displayName="Zombie Evolution"
+
+[[mixins]]
+config="zombieevolution.mixins.json"

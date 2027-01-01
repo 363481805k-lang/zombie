@@ -12,5 +12,7 @@
   "block.zombieevolution.carved_bloom_stone": "Carved Bloom Stone",
   "block.zombieevolution.bloom_flagstone": "Bloom Flagstone",
   "block.zombieevolution.root_soil": "Root Soil",
-  "block.zombieevolution.bloom_lantern": "Bloom Lantern"
+  "block.zombieevolution.bloom_lantern": "Bloom Lantern",
+  "block.zombieevolution.rotted_sand": "Rotted Sand",
+  "entity.zombieevolution.sandworm": "The Overgrown Worm"
 }

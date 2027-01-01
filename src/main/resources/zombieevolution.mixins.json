@@ -1,0 +1,14 @@
+{
+ "required": true,
+ "package": "com.example.zombieevolution.mixin",
+ "compatibilityLevel": "JAVA_21",
+ "mixins": [
+  "ChunkMapMixin",
+  "RandomStateAccessor",
+  "MultiNoiseBiomeSourceMixin",
+  "BiomeSourceMixin"
+ ],
+ "injectors": {
+  "defaultRequire": 1
+ }
+}
