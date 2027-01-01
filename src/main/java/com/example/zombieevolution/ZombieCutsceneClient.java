@@ -75,6 +75,10 @@ public class ZombieCutsceneClient {
         NeoForge.EVENT_BUS.addListener(ZombieCutsceneClient::musicTick);
         NeoForge.EVENT_BUS.addListener(ZombieCutsceneClient::tick);
         NeoForge.EVENT_BUS.addListener(ZombieCutsceneClient::input);
+        NeoForge.EVENT_BUS.addListener(ZombieCutsceneClient::arrivalTick);
+        NeoForge.EVENT_BUS.addListener(ZombieCutsceneClient::arrivalInput);
+        NeoForge.EVENT_BUS.addListener(
+                (net.neoforged.neoforge.client.event.ClientPlayerNetworkEvent.LoggingOut event) -> arena = null);
         NeoForge.EVENT_BUS.addListener(ZombieCutsceneClient::names);
         NeoForge.EVENT_BUS.addListener((ClientPlayerNetworkEvent.LoggingOut event) -> {
             stop();
@@ -172,7 +176,7 @@ public class ZombieCutsceneClient {
             closeUp(mc);
         } else if (time < ZombieCutscene.DIG) { // high outside view, drifting slowly
             float t = (time - ZombieCutscene.WIDE) / (float) (ZombieCutscene.DIG - ZombieCutscene.WIDE);
-            aim(middle.add(20 - 4 * t, 24, 14), middle.add(0, 1, 0), time == ZombieCutscene.WIDE);
+            aim(middle.add(28 - 5 * t, 34, 20), middle.add(0, 1, 0), time == ZombieCutscene.WIDE);
         } else {
             Vec3 spot = middle.add(-ZombieCutscene.BACK, 0, 0); // where the Titan comes up
             Entity titan = mc.level.getEntity(scene.bossId());
@@ -286,5 +290,139 @@ public class ZombieCutsceneClient {
         input.leftImpulse = 0;
         input.up = walk;
         input.down = input.left = input.right = input.jumping = input.shiftKeyDown = false;
+    }
+
+    // ---- The arena's arrival ----
+
+    private static Vec3 arena; // its middle, while that cutscene plays
+    private static int arenaTime;
+    private static boolean guiBefore;
+    private static net.minecraft.client.CameraType viewBefore;
+
+    static boolean arriving() {
+        return arena != null;
+    }
+
+    static void arrival(Vec3 middle) {
+        Minecraft mc = Minecraft.getInstance();
+        if (arena == null) {
+            guiBefore = mc.options.hideGui;
+            viewBefore = mc.options.getCameraType();
+        }
+        arena = middle;
+        arenaTime = 0;
+        mc.setScreen(null);
+    }
+
+    private static void endArrival(Minecraft mc) {
+        arena = null;
+        resetCamera();
+        mc.options.hideGui = guiBefore;
+        mc.options.setCameraType(viewBefore);
+        if (mc.player != null) mc.setCameraEntity(mc.player);
+    }
+
+    private static void arrivalTick(net.neoforged.neoforge.client.event.ClientTickEvent.Pre event) {
+        Minecraft mc = Minecraft.getInstance();
+        if (arena == null || mc.isPaused()) return;
+        if (mc.player == null || mc.level == null || !mc.player.isAlive()) {
+            endArrival(mc);
+            return;
+        }
+        int t = ++arenaTime;
+        if (t >= ZombieBoss.INTRO_END) {
+            endArrival(mc);
+            mc.gui.setTimes(10, 70, 30);
+            mc.gui.setSubtitle(net.minecraft.network.chat.Component.literal("Something stirs beneath it..."));
+            mc.gui.setTitle(net.minecraft.network.chat.Component.literal("\u00a72The OverGrowth's Arena"));
+            return;
+        }
+        mc.options.hideGui = true;
+        mc.options.setCameraType(net.minecraft.client.CameraType.FIRST_PERSON);
+
+        // stand still, but keep telling the server where we are so a fall or jump finishes properly
+        var player = mc.player;
+        player.xxa = 0;
+        player.zza = 0;
+        player.setJumping(false);
+        if (mc.getCameraEntity() != player) {
+            player.connection.send(new net.minecraft.network.protocol.game.ServerboundMovePlayerPacket.PosRot(
+                    player.getX(), player.getY(), player.getZ(), player.getYRot(), player.getXRot(), player.onGround()));
+        }
+
+        Vec3 from, look = arena.add(0, 3, 0);
+        boolean cut = false;
+        if (t < ZombieBoss.INTRO_RISE) { // the quiet ground, creeping closer
+            from = arena.add(60 - t * 0.2, 26, 32 - t * 0.1);
+            cut = t == 1;
+        } else if (t < ZombieBoss.INTRO_BUILT) { // circling as it heaves up
+            double p = (t - ZombieBoss.INTRO_RISE) / (double) (ZombieBoss.INTRO_BUILT - ZombieBoss.INTRO_RISE);
+            double a = 0.5 + p * 3.6, far = 62 - 12 * p;
+            from = arena.add(Math.cos(a) * far, 22 + 14 * p, Math.sin(a) * far);
+            cut = t == ZombieBoss.INTRO_RISE;
+        } else if (t < 215) { // in through the tunnel and across the floor
+            double p = (t - ZombieBoss.INTRO_BUILT) / (double) (215 - ZombieBoss.INTRO_BUILT);
+            from = arena.add(35 - 27 * p, 2.5 + 2 * p, 0);
+            look = arena.add(-20, 4 + 6 * p, 0);
+            cut = t == ZombieBoss.INTRO_BUILT;
+        } else { // and up, to see all of it
+            double p = (t - 215) / (double) (ZombieBoss.INTRO_END - 215), smooth = p * p * (3 - 2 * p);
+            from = arena.add(8 + 30 * smooth, 4.5 + 45 * smooth, 30 * smooth);
+            look = arena.add(-20 + 20 * smooth, 10 - 8 * smooth, 0);
+        }
+        var camera = aim(from, look, cut);
+        if (mc.getCameraEntity() != camera) mc.setCameraEntity(camera);
+
+        // rumbling, and dirt thrown up along the edge of whatever is rising
+        var dirt = new net.minecraft.core.particles.BlockParticleOption(ParticleTypes.BLOCK,
+                net.minecraft.world.level.block.Blocks.ROOTED_DIRT.defaultBlockState());
+        if (t < ZombieBoss.INTRO_BUILT) ZombieBossAnimation.shake(t < ZombieBoss.INTRO_RISE ? 0.4F : 0.9F);
+        if (t == 1) sound(mc, from, net.minecraft.sounds.SoundEvents.WARDEN_EMERGE, 0.5F);
+        if (t % 12 == 0 && t < ZombieBoss.INTRO_BUILT) {
+            sound(mc, from, net.minecraft.sounds.SoundEvents.WARDEN_DIG, 0.5F);
+            sound(mc, from, net.minecraft.sounds.SoundEvents.WARDEN_HEARTBEAT, 0.7F);
+        }
+        if (t == ZombieBoss.INTRO_BUILT) {
+            sound(mc, from, net.minecraft.sounds.SoundEvents.GENERIC_EXPLODE.value(), 0.5F);
+            ZombieBossAnimation.shake(3.0F);
+        }
+        if (t == 220) sound(mc, from, net.minecraft.sounds.SoundEvents.WARDEN_ROAR, 0.5F);
+        if (t > ZombieBoss.INTRO_RISE && t <= ZombieBoss.INTRO_BUILT) {
+            double r = 37.0 * (t - ZombieBoss.INTRO_RISE) / (ZombieBoss.INTRO_BUILT - ZombieBoss.INTRO_RISE);
+            for (int i = 0; i < ZombieGraphics.pick(30, 70, 120); i++) {
+                double a = mc.level.random.nextDouble() * Math.PI * 2;
+                mc.level.addAlwaysVisibleParticle(dirt, true, arena.x + Math.cos(a) * r, arena.y + 0.3,
+                        arena.z + Math.sin(a) * r, 0, 0.6, 0);
+            }
+        }
+    }
+
+    // Played next to the camera so it is heard however far away the player stands
+    private static void sound(Minecraft mc, Vec3 at, net.minecraft.sounds.SoundEvent sound, float pitch) {
+        mc.level.playLocalSound(at.x, at.y, at.z, sound, net.minecraft.sounds.SoundSource.HOSTILE, 2.0F, pitch, false);
+    }
+
+    private static void arrivalInput(net.neoforged.neoforge.client.event.MovementInputUpdateEvent event) {
+        if (arena == null) return;
+        var input = event.getInput();
+        input.forwardImpulse = input.leftImpulse = 0;
+        input.up = input.down = input.left = input.right = input.jumping = input.shiftKeyDown = false;
+    }
+
+    // Giant vines burst up around the outside, reach over the arena, then draw back
+    static void arrivalVines(com.mojang.blaze3d.vertex.PoseStack pose,
+            com.mojang.blaze3d.vertex.VertexConsumer out, Minecraft mc, float partial) {
+        if (arena == null) return;
+        float t = arenaTime + partial;
+        for (int i = 0; i < 14; i++) {
+            float up = net.minecraft.util.Mth.clamp((t - ZombieBoss.INTRO_RISE - i * 5) / 30, 0, 1);
+            float down = net.minecraft.util.Mth.clamp((t - 215) / 40, 0, 1);
+            float grown = up * (1 - down);
+            if (grown <= 0) continue;
+            double a = i * Math.PI * 2 / 14 + 0.2, height = (i % 2 == 0 ? 30 : 22) * grown;
+            Vec3 root = arena.add(Math.cos(a) * 39, -0.5, Math.sin(a) * 39);
+            Vec3 tip = root.add(-Math.cos(a) * 11 * grown, height, -Math.sin(a) * 11 * grown);
+            ZombieVineRenderer.rope(pose, out, mc, root, tip, 1, 3, 0.35, t * 0.6F + i * 5, 7.0F);
+        }
     }
 }

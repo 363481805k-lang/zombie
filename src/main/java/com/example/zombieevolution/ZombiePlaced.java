@@ -18,10 +18,25 @@ final class ZombiePlaced extends SavedData {
     private final LongOpenHashSet blocks = new LongOpenHashSet();
 
     static void register() {
+        NeoForge.EVENT_BUS.addListener(EventPriority.HIGH, ZombiePlaced::noBuilding);
         // LOWEST: runs after protection mods, and cancelled events never arrive
         NeoForge.EVENT_BUS.addListener(EventPriority.LOWEST, ZombiePlaced::placed);
         NeoForge.EVENT_BUS.addListener(EventPriority.LOWEST, ZombiePlaced::broken);
         NeoForge.EVENT_BUS.addListener(EventPriority.LOWEST, ZombiePlaced::exploded);
+    }
+
+    // Nobody builds near the Titan while he lives (creative mode still can)
+    private static void noBuilding(BlockEvent.EntityPlaceEvent event) {
+        if (!ZombieBoss.alive() || !(event.getLevel() instanceof ServerLevel level)) return;
+        if (event.getEntity() instanceof Player player && player.isCreative()) return;
+        if (level.getEntitiesOfClass(net.minecraft.world.entity.monster.Zombie.class,
+                new net.minecraft.world.phys.AABB(event.getPos()).inflate(64), ZombieBoss::isBoss).isEmpty()) return;
+        event.setCanceled(true);
+        if (event.getEntity() instanceof Player player) {
+            player.displayClientMessage(net.minecraft.network.chat.Component.literal(
+                    "The roots will not let you build here!"), true);
+            player.containerMenu.sendAllDataToRemote(); // put the block back in their hand
+        }
     }
 
     static boolean is(ServerLevel level, BlockPos pos) {

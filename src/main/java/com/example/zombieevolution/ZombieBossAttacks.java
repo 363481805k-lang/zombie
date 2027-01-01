@@ -38,7 +38,7 @@ public class ZombieBossAttacks {
     static final int POSE = 5; // a body animation for one of the ZombieBossMoves
     static final int THORNS = 6; // thorns to draw; see ZombieThorns
     static final int GRAB = 7; // lifted and slammed; see ZombieBossMoves
-    static final int SWIPE = 8, CANNON = 9, HEART = 10;
+    static final int SWIPE = 8, CANNON = 9, HEART = 10, ARENA = 11;
     // The sweep: hauled to the middle, the arm reaches out, then one full turn
     static final int SWIPE_HAUL = 20, SWIPE_START = 40, SWIPE_TIME = 50;
     static final int GUN_END = 80;
@@ -51,7 +51,7 @@ public class ZombieBossAttacks {
     private static final int ATTACK_EVERY = 80;
     private static final int SNARE_HOLD = 80, WALL_HOLD = 100, THORN_HOLD = 70;
     private static final int SNEAK_TAPS = 6, JUMP_TAPS = 5;
-    private static final double RANGE = 32;
+    private static final double RANGE = 48;
 
     private static final int SUMMON_EVERY = 900; // 45 seconds, whatever his health
     private static final int MAX_MINIONS = 6;
@@ -108,7 +108,7 @@ public class ZombieBossAttacks {
         ZombieExtras.register();
         ZombieBossHearts.register();
         modBus.addListener((RegisterPayloadHandlersEvent event) -> {
-            var registrar = event.registrar("7");
+            var registrar = event.registrar("8");
             registrar.playToClient(Vine.TYPE, Vine.CODEC,
                     (payload, context) -> ZombieVineRenderer.receive(payload));
             registrar.playToServer(Struggle.TYPE, Struggle.CODEC, (payload, context) -> {
@@ -148,7 +148,7 @@ public class ZombieBossAttacks {
 
     // Where each thorn patch comes up: scattered over the arena floor, the same on server and client
     static Vec3 floorSpot(Vec3 middle, int i) {
-        double a = i * 2.39996, r = 4 + i * 7 % 14;
+        double a = i * 2.39996, r = 4 + i * 7 % 23;
         return middle.add(Math.cos(a) * r, 0, Math.sin(a) * r);
     }
 
@@ -175,7 +175,8 @@ public class ZombieBossAttacks {
     // His ordinary swipe tears thorns up under you too
     private static void clawed(net.neoforged.neoforge.event.entity.living.LivingDamageEvent.Post event) {
         if (event.getEntity() instanceof ServerPlayer player && event.getSource().getEntity() instanceof Zombie boss
-                && ZombieBoss.isBoss(boss) && event.getSource().is(net.minecraft.world.damagesource.DamageTypes.MOB_ATTACK)) {
+                && ZombieBoss.isBoss(boss) && event.getSource().getDirectEntity() == boss
+                && event.getSource().is(net.minecraft.world.damagesource.DamageTypes.MOB_ATTACK)) {
             spikes(boss, player.position(), 1.8F, 0, 12);
         }
     }
@@ -228,11 +229,13 @@ public class ZombieBossAttacks {
         if (zombie.getPersistentData().contains(RISING) && !rising.contains(zombie)) surface(zombie);
         if (ZombieBoss.isBoss(zombie) && zombie.isAlive() && zombie.tickCount % 10 == 0
                 && !zombie.getPersistentData().contains(ZombieDeath.DYING)) floorThorns(level, zombie);
+        // hearts carry on even while a move has his AI switched off, so their vines never blink out
+        if (ZombieBoss.isBoss(zombie) && zombie.isAlive()
+                && !zombie.getPersistentData().contains(ZombieDeath.DYING)) ZombieBossHearts.tick(level, zombie);
         // NoAi means the cutscene is still playing
         if (!ZombieBoss.isBoss(zombie) || !zombie.isAlive() || zombie.isNoAi()) return;
 
         temper(level, zombie);
-        ZombieBossHearts.tick(level, zombie);
         if (zombie.tickCount % 2 != 0) return;
         List<ServerPlayer> targets = level.players().stream()
                 .filter(p -> fair(p) && p.distanceTo(zombie) < RANGE).toList();
@@ -423,8 +426,15 @@ public class ZombieBossAttacks {
         send(lash);
     }
 
+    // A solid blow from a vine or the ground: armour softens it. With no direct attacker, shields cannot block it
+    static net.minecraft.world.damagesource.DamageSource physical(ServerLevel level, Zombie boss) {
+        return new net.minecraft.world.damagesource.DamageSource(level.registryAccess()
+                .registryOrThrow(net.minecraft.core.registries.Registries.DAMAGE_TYPE)
+                .getHolderOrThrow(net.minecraft.world.damagesource.DamageTypes.MOB_ATTACK), null, boss);
+    }
+
     private static void hurt(ServerLevel level, Lash lash, float amount) {
-        lash.player.hurt(level.damageSources().indirectMagic(lash.boss, lash.boss),
+        lash.player.hurt(physical(level, lash.boss),
                 amount * ZombiePhase.damage(lash.boss));
     }
 

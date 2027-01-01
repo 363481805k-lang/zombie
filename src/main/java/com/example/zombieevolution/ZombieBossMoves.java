@@ -41,6 +41,7 @@ class ZombieBossMoves {
         final List<Vec3> spots = new ArrayList<>();
         final List<ServerPlayer> targets = new ArrayList<>();
         final java.util.Map<ServerPlayer, Vec3> grabbed = new java.util.HashMap<>(); // where each was taken
+        final List<Shot> shots = new java.util.ArrayList<>(); // zombies still in the air
         final List<String> hit = new ArrayList<>(); // so one ring or landing hits once
     }
 
@@ -50,7 +51,10 @@ class ZombieBossMoves {
         return move != null;
     }
 
+    private record Shot(Zombie zombie, Vec3 velocity, int until) { }
+
     static void clear() {
+        if (move != null) move.shots.forEach(shot -> shot.zombie().setNoAi(false));
         if (move != null && !move.boss.isRemoved()) { // nothing to tell once he is unloaded
             for (ServerPlayer p : move.grabbed.keySet()) letGo(move, p);
         }
@@ -102,7 +106,7 @@ class ZombieBossMoves {
         if (kind == SWEEP) {
             m.from = m.origin;
             BlockPos arena = level == level.getServer().overworld() ? ZombieBoss.arenaCenter(level) : null;
-            if (arena != null && arena.getCenter().distanceTo(m.from) < 48) m.origin = Vec3.atBottomCenterOf(arena);
+            if (arena != null && arena.getCenter().distanceTo(m.from) < 64) m.origin = Vec3.atBottomCenterOf(arena);
             // sets out a quarter turn before whoever he picked, so they see it coming
             Vec3 toward = first.position().subtract(m.origin);
             int degrees = (int) Math.round(Math.toDegrees(Math.atan2(toward.z, toward.x))) - 90;
@@ -296,7 +300,7 @@ class ZombieBossMoves {
         ZombieBossAttacks.ring(m.boss, at, 7, 2.4F);
         for (ServerPlayer p : m.targets) {
             if (flat(p.position(), at) < 5 && Math.abs(p.getY() - at.y) < 3) {
-                hit(level, m, p, 8, false);
+                hit(level, m, p, 14, false); // the leap slam
                 knock(p, at, 1.2);
             }
         }
@@ -320,7 +324,7 @@ class ZombieBossMoves {
             return m.age < ZombieBossAttacks.SWIPE_START + ZombieBossAttacks.SWIPE_TIME + 8;
         }
         if (since % 12 == 1) sound(level, m.origin, SoundEvents.PLAYER_ATTACK_SWEEP, 4.0F, 0.5F);
-        for (double r = 4; r <= 18; r += 3.5) {
+        for (double r = 4; r <= 28; r += 4) {
             Vec3 at = m.origin.add(m.facing.scale(r));
             level.sendParticles(dirt(), at.x, at.y + 0.2, at.z, 6, 0.4, 0.1, 0.4, 0.2);
             if (since % 3 == 0) ZombieBossAttacks.spikes(m.boss, at, 1.2F, 0, 8);
@@ -329,7 +333,7 @@ class ZombieBossMoves {
             double angle = Math.atan2(p.getZ() - m.origin.z, p.getX() - m.origin.x) - m.start;
             double turn = angle - Math.floor(angle / (Math.PI * 2)) * Math.PI * 2;
             // jumping clears it
-            if (turn >= before && turn < now && flat(p.position(), m.origin) < 19.5
+            if (turn >= before && turn < now && flat(p.position(), m.origin) < 29.5
                     && p.getY() < m.origin.y + 0.7 && once(m, "s" + p.getId())) {
                 hit(level, m, p, 7, true);
                 knock(p, m.origin, 1.2);
@@ -346,7 +350,8 @@ class ZombieBossMoves {
         Vec3 to = p.position().subtract(m.origin).multiply(1, 0, 1);
         if (to.lengthSqr() > 0.01) m.facing = to.normalize();
         if (m.age >= 30 && m.age <= 60 && m.age % 10 == 0) fire(level, m, p);
-        return m.age < ZombieBossAttacks.GUN_END;
+        m.shots.removeIf(shot -> !fly(level, m, shot));
+        return m.age < ZombieBossAttacks.GUN_END || !m.shots.isEmpty();
     }
 
     private static void fire(ServerLevel level, Move m, ServerPlayer p) {
@@ -359,15 +364,46 @@ class ZombieBossMoves {
         zombie.moveTo(muzzle.x, muzzle.y - 1, muzzle.z, m.boss.getYRot(), 0);
         zombie.getPersistentData().putBoolean(ZombieBossAttacks.MINION, true);
         zombie.getAttribute(Attributes.SPAWN_REINFORCEMENTS_CHANCE).setBaseValue(0);
-        // aimed to land about where the player stands, 20 ticks from now
-        Vec3 gap = p.position().subtract(zombie.position());
-        zombie.setDeltaMovement(gap.x / 9.4, (gap.y + 78.4) / 16.6 - 3.92, gap.z / 9.4);
+        // straight at where you stand right now: keep moving to get out of the way
+        Vec3 velocity = p.position().add(0, 0.9, 0).subtract(zombie.position().add(0, 0.9, 0)).normalize().scale(1.4);
+        zombie.setNoAi(true); // flies dead straight until it hits something
         zombie.setTarget(p);
+        m.shots.add(new Shot(zombie, velocity, m.age + 30));
         level.addFreshEntity(zombie);
         send(m, ZombieBossAttacks.CANNON * 10 + 1, p.getId(), muzzle);
         sound(level, muzzle, SoundEvents.GENERIC_EXPLODE.value(), 3.0F, 1.4F);
         level.sendParticles(ParticleTypes.EXPLOSION, muzzle.x, muzzle.y, muzzle.z, 2, 0.3, 0.3, 0.3, 0);
         level.sendParticles(ParticleTypes.LARGE_SMOKE, muzzle.x, muzzle.y, muzzle.z, 20, 0.3, 0.3, 0.3, 0.1);
+    }
+
+    // False once this zombie has hit someone, struck something solid or run out of range
+    private static boolean fly(ServerLevel level, Move m, Shot shot) {
+        Zombie zombie = shot.zombie();
+        if (!zombie.isAlive()) return false;
+        for (int step = 0; step < 2; step++) { // two half steps, so it cannot skip past you
+            Vec3 next = zombie.position().add(shot.velocity().scale(0.5));
+            if (m.age >= shot.until()
+                    || !level.noCollision(zombie, zombie.getBoundingBox().move(next.subtract(zombie.position())))) {
+                return land(zombie);
+            }
+            zombie.setPos(next.x, next.y, next.z);
+            for (ServerPlayer p : level.players()) {
+                if (ZombieBossAttacks.fair(p) && p.getBoundingBox().inflate(0.2).intersects(zombie.getBoundingBox())) {
+                    hit(level, m, p, 6, true);
+                    knock(p, zombie.position().subtract(shot.velocity()), 0.9);
+                    sound(level, p.position(), SoundEvents.PLAYER_ATTACK_KNOCKBACK, 2.0F, 0.7F);
+                    return land(zombie);
+                }
+            }
+        }
+        return true;
+    }
+
+    // Back to being an ordinary zombie, wherever it ended up
+    private static boolean land(Zombie zombie) {
+        zombie.setNoAi(false);
+        zombie.resetFallDistance();
+        return false;
     }
 
     private static void send(Move m, int code, int data, Vec3 at) {
@@ -389,7 +425,7 @@ class ZombieBossMoves {
             if (m.age == impact) {
                 // the player's own game does the moving; this catches anyone who did not follow
                 if (p.position().distanceToSqr(spot) > 4) p.teleportTo(spot.x, spot.y, spot.z);
-                hit(level, m, p, 7, true);
+                hit(level, m, p, 13, true);
                 sound(level, spot, SoundEvents.GENERIC_EXPLODE.value(), 3.0F, 0.6F);
                 level.sendParticles(ParticleTypes.EXPLOSION, spot.x, spot.y + 0.5, spot.z, 4, 1, 0.3, 1, 0);
                 level.sendParticles(dirt(), spot.x, spot.y + 0.3, spot.z, 150, 1.5, 0.5, 1.5, 0.4);
@@ -411,7 +447,10 @@ class ZombieBossMoves {
 
     private static void hit(ServerLevel level, Move m, ServerPlayer player, float amount, boolean sure) {
         if (sure) player.invulnerableTime = 0; // an earlier hit cannot swallow this one
-        player.hurt(level.damageSources().indirectMagic(m.boss, m.boss), amount * ZombiePhase.damage(m.boss));
+        // the pollen blast and the hunting thorns are sorcery and go through armour; the rest is brute force
+        var source = m.kind == NOVA || m.kind == VOLLEY ? level.damageSources().indirectMagic(m.boss, m.boss)
+                : ZombieBossAttacks.physical(level, m.boss);
+        player.hurt(source, amount * ZombiePhase.damage(m.boss));
     }
 
     private static void knock(ServerPlayer player, Vec3 from, double strength) {

@@ -344,7 +344,8 @@ public class BloomTitanModel {
 
         boolean striking = ZombieVineRenderer.striking(titan.getId());
         for (int whip = 0; whip < 4; whip++) torso.getChild("whip" + whip + "_0").visible = !striking
-                && !(whip == 1 && ZombieArms.gunning(titan.getId()));
+                && !(whip == 1 && ZombieArms.gunning(titan.getId()))
+                && !ZombieDeathClient.active(titan.getId()); // drawn turning on him instead
 
         if (emerge < 0) {
             if (ZombiePhase.exhausted(titan)) { // slumped and barely standing

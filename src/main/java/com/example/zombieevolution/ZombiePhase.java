@@ -17,6 +17,15 @@ class ZombiePhase {
         return health(titan) <= 0.35F;
     }
 
+    // The colour multiplier for his body and vines: darker with every 5% lost
+    static int tint(LivingEntity titan) {
+        int burn = burn(titan);
+        boolean burnt = burnt(titan);
+        float shade = burnt ? 1 - (burn - 13) * 0.035F : 1 - burn * 0.032F;
+        return 0xFF000000 | (int) (shade * 255) << 16 | (int) (shade * (burnt ? 0.92F : 0.9F) * 255) << 8
+                | (int) (shade * (burnt ? 0.9F : 0.84F) * 255);
+    }
+
     static boolean exhausted(LivingEntity titan) { // last 10%
         return health(titan) <= 0.10F;
     }

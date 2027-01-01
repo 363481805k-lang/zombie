@@ -54,7 +54,7 @@ class ZombieArms {
         sinceShot++;
         hearts.entrySet().removeIf(e -> {
             e.setValue(e.getValue() + 1);
-            return e.getValue() > 8 // or sooner, once the heart is gone
+            return e.getValue() > 60 // or sooner, once the heart is gone
                     || Minecraft.getInstance().level == null
                     || Minecraft.getInstance().level.getBlockState(net.minecraft.core.BlockPos.containing(e.getKey())).isAir();
         });
@@ -89,10 +89,10 @@ class ZombieArms {
                 Vec3 middle = new Vec3(sweep.x(), sweep.y(), sweep.z());
                 Vec3 along = new Vec3(Math.cos(a), 0, Math.sin(a));
                 Vec3 last = boss.getPosition(partial).add(0, 3.5, 0);
-                for (int i = 1; i <= 12; i++) { // drops from his back, then skims the floor
-                    double r = 1 + 18.0 * i / 12 * reach;
+                for (int i = 1; i <= 18; i++) { // drops from his back, then skims the floor
+                    double r = 1 + 28.0 * i / 18 * reach;
                     Vec3 next = middle.add(along.scale(r)).add(0, 0.5 + Math.max(0, 3 - i) * 0.6, 0);
-                    ZombieVineRenderer.piece(pose, out, mc, last, next, 3.2F - i * 0.17F);
+                    ZombieVineRenderer.piece(pose, out, mc, last, next, 3.2F - i * 0.11F);
                     ZombieVineRenderer.piece(pose, out, mc, next, next.add(0, 1.1 + i % 2 * 0.5, 0), 0.7F);
                     last = next;
                 }

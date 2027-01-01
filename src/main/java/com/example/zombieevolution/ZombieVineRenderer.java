@@ -66,6 +66,10 @@ public class ZombieVineRenderer {
             ZombieBossAnimation.play(vine.boss(), (int) vine.x(), (int) vine.y());
             return;
         }
+        if (vine.kind() == ZombieBossAttacks.ARENA) {
+            ZombieCutsceneClient.arrival(new Vec3(vine.x(), vine.y(), vine.z()));
+            return;
+        }
         if (vine.kind() == ZombieBossAttacks.SWIPE || vine.kind() == ZombieBossAttacks.CANNON
                 || vine.kind() == ZombieBossAttacks.HEART) {
             ZombieArms.receive(vine);
@@ -166,18 +170,31 @@ public class ZombieVineRenderer {
         input.up = input.down = input.left = input.right = input.jumping = false;
     }
 
+    private static int tint = -1;
+
     private static void render(RenderLevelStageEvent event) {
         Vec3 entrance = ZombieCutsceneClient.riseSpot();
         if (event.getStage() != RenderLevelStageEvent.Stage.AFTER_ENTITIES
-                || lashes.isEmpty() && ZombieThorns.isEmpty() && ZombieArms.isEmpty() && entrance == null && !ZombieDeathClient.running()) return;
+                || lashes.isEmpty() && ZombieThorns.isEmpty() && ZombieArms.isEmpty() && entrance == null && !ZombieDeathClient.running()
+                && !ZombieCutsceneClient.arriving()) return;
         Minecraft mc = Minecraft.getInstance();
         if (mc.level == null) return;
         float partial = event.getPartialTick().getGameTimeDeltaPartialTick(false);
         PoseStack pose = event.getPoseStack();
         Vec3 camera = event.getCamera().getPosition();
         MultiBufferSource.BufferSource buffers = mc.renderBuffers().bufferSource();
+        // every vine of his wears the same charring as his body
+        String folder = "textures/boss/";
+        tint = -1;
+        for (Entity entity : mc.level.entitiesForRendering()) {
+            if (entity instanceof net.minecraft.world.entity.monster.Zombie titan && ZombieLooks.boss(titan)) {
+                tint = ZombiePhase.tint(titan);
+                if (ZombiePhase.burnt(titan)) folder = "textures/boss/burnt/";
+                break;
+            }
+        }
         RenderType type = RenderType.entityCutoutNoCull(ResourceLocation.fromNamespaceAndPath(
-                ZombieEvolution.MODID, "textures/boss/vine.png"));
+                ZombieEvolution.MODID, folder + "vine.png"));
         VertexConsumer out = buffers.getBuffer(type);
         if (segment == null) segment = build();
 
@@ -185,6 +202,7 @@ public class ZombieVineRenderer {
         pose.translate(-camera.x, -camera.y, -camera.z);
         if (entrance != null) eruption(pose, out, mc, entrance, ZombieCutsceneClient.time() + partial);
         ZombieDeathClient.tendrils(pose, out, mc, partial);
+        ZombieCutsceneClient.arrivalVines(pose, out, mc, partial);
         for (Lash lash : lashes.values()) {
             if (!(mc.level.getEntity(lash.vine.boss()) instanceof LivingEntity boss)) continue;
             Entity victim = mc.level.getEntity(lash.vine.player());
@@ -244,7 +262,7 @@ public class ZombieVineRenderer {
         ZombieThorns.render(pose, out, mc, partial, false);
         buffers.endBatch(type);
         RenderType pale = RenderType.entityCutoutNoCull(ResourceLocation.fromNamespaceAndPath(
-                ZombieEvolution.MODID, "textures/boss/tooth.png"));
+                ZombieEvolution.MODID, folder + "tooth.png"));
         ZombieThorns.render(pose, buffers.getBuffer(pale), mc, partial, true);
         buffers.endBatch(pale);
         pose.popPose();
@@ -317,7 +335,7 @@ public class ZombieVineRenderer {
         pose.mulPose(Axis.XP.rotation((float) -Math.asin(d.y / length)));
         pose.scale(thick * 1.6F, thick * 1.6F, (float) (length * 2)); // the segment is half a block long
         segment.render(pose, out, LevelRenderer.getLightColor(mc.level, BlockPos.containing(from)),
-                OverlayTexture.NO_OVERLAY);
+                OverlayTexture.NO_OVERLAY, tint);
         pose.popPose();
     }
 

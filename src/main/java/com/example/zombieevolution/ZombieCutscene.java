@@ -114,7 +114,7 @@ public class ZombieCutscene {
             ServerPlayer viewer = level.getServer().getPlayerList().getPlayer(id);
             if (viewer == null) continue;
             viewer.stopRiding();
-            viewer.teleportTo(level, arena.getX() + 22.5 - 1.2 * (place / across.length), arena.getY(),
+            viewer.teleportTo(level, arena.getX() + 32.5 - 1.2 * (place / across.length), arena.getY(),
                     arena.getZ() + 0.5 + across[place % across.length], 90, 0);
             PacketDistributor.sendToPlayer(viewer, new Start(arena, titan.getId(), ids));
             place++;

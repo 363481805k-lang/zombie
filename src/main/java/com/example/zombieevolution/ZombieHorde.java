@@ -22,11 +22,15 @@ import net.neoforged.neoforge.event.tick.EntityTickEvent;
 // Horde nights: every zombie climbs, and most come armed
 final class ZombieHorde {
     private static final String ARMED = "bloomArmed", COOL = "bloomWeaponCool";
+    private static final String SAPPER = "bloomSapper", FUSE = "bloomSapperNext";
+    private static final float SAPPER_CHANCE = 0.08F; // share of wild zombies that carry TNT
 
     static void register() {
         NeoForge.EVENT_BUS.addListener(ZombieHorde::tick);
         NeoForge.EVENT_BUS.addListener(ZombieHorde::block);
         NeoForge.EVENT_BUS.addListener(ZombieHorde::thin);
+        NeoForge.EVENT_BUS.addListener(ZombieHorde::enlist);
+        NeoForge.EVENT_BUS.addListener(ZombieHorde::blastProof);
     }
 
     // 85% fewer zombies on days 0 to 4, 20% fewer until day 10, then normal. Spawn eggs and summons are untouched
@@ -41,6 +45,7 @@ final class ZombieHorde {
     private static void tick(EntityTickEvent.Post event) {
         if (!(event.getEntity() instanceof Zombie zombie) || !(zombie.level() instanceof ServerLevel level)
                 || zombie.getType() != EntityType.ZOMBIE || ZombieBoss.isBoss(zombie) || !zombie.isAlive()) return;
+        if (zombie.getPersistentData().getBoolean(SAPPER)) sap(level, zombie);
         if (level.getDayTime() / 24000L >= 25 && zombie.getTarget() instanceof Player prey && !zombie.isNoAi() && !zombie.isBaby()) {
             if (!pile(level, zombie, prey)) bridge(level, zombie, prey);
         }
@@ -88,7 +93,7 @@ final class ZombieHorde {
             target.hurtMarked = true;
             zombie.playSound(SoundEvents.FISHING_BOBBER_RETRIEVE, 2, 0.8F);
             cool = 90;
-        } else if (held.is(Items.TNT) && distance < 9
+        } else if (held.is(Items.TNT) && distance < 9 && !data.getBoolean(SAPPER)
                 && level.getGameRules().getBoolean(GameRules.RULE_MOBGRIEFING)) { // one throw each
             PrimedTnt tnt = new PrimedTnt(level, zombie.getX(), zombie.getEyeY(), zombie.getZ(), zombie);
             tnt.setFuse(50);
@@ -102,6 +107,59 @@ final class ZombieHorde {
             zombie.swing(net.minecraft.world.InteractionHand.MAIN_HAND);
             data.putLong(COOL, level.getGameTime() + cool);
         }
+    }
+
+    // Some zombies that turn up on their own are TNT zombies
+    private static void enlist(net.neoforged.neoforge.event.entity.living.FinalizeSpawnEvent event) {
+        var type = event.getSpawnType();
+        if (event.getEntity().getType() == EntityType.ZOMBIE
+                && (type == MobSpawnType.NATURAL || type == MobSpawnType.CHUNK_GENERATION || type == MobSpawnType.EVENT)
+                && event.getEntity().getRandom().nextFloat() < SAPPER_CHANCE) {
+            event.getEntity().getPersistentData().putBoolean(SAPPER, true);
+        }
+    }
+
+    // When walls or ground keep them from you, they set TNT against it and blow a way through
+    private static void sap(ServerLevel level, Zombie zombie) {
+        if (zombie.tickCount % 20 != 5 || zombie.isNoAi() || zombie.isBaby() || ZombieBoss.alive()
+                || zombie.getPersistentData().getBoolean(ZombieBossAttacks.MINION)) return;
+        if (!zombie.getMainHandItem().is(Items.TNT)) {
+            zombie.setItemSlot(EquipmentSlot.MAINHAND, new ItemStack(Items.TNT));
+            zombie.setDropChance(EquipmentSlot.MAINHAND, 0);
+        }
+        // they can tell where you are even through walls
+        if (!(zombie.getTarget() instanceof Player)) {
+            Player near = level.getNearestPlayer(zombie.getX(), zombie.getY(), zombie.getZ(), 24, true);
+            if (near != null) zombie.setTarget(near);
+        }
+        var data = zombie.getPersistentData();
+        if (!(zombie.getTarget() instanceof Player prey) || prey.isCreative() || prey.isSpectator()
+                || zombie.distanceTo(prey) > 24 || level.getGameTime() < data.getLong(FUSE)
+                || !level.getGameRules().getBoolean(GameRules.RULE_MOBGRIEFING)) return;
+        var path = zombie.getNavigation().createPath(prey, 0);
+        if (path != null && path.canReach()) return; // they can just walk there
+
+        Vec3 from = zombie.getEyePosition();
+        Vec3 way = prey.position().add(0, 0.5, 0).subtract(from).normalize();
+        var wall = level.clip(new net.minecraft.world.level.ClipContext(from, from.add(way.scale(3.5)),
+                net.minecraft.world.level.ClipContext.Block.COLLIDER,
+                net.minecraft.world.level.ClipContext.Fluid.NONE, zombie));
+        if (wall.getType() != net.minecraft.world.phys.HitResult.Type.BLOCK) return;
+
+        Vec3 at = wall.getLocation().subtract(way.scale(0.6));
+        PrimedTnt tnt = new PrimedTnt(level, at.x, at.y - 0.5, at.z, zombie);
+        tnt.setDeltaMovement(Vec3.ZERO);
+        tnt.setFuse(40);
+        level.addFreshEntity(tnt);
+        zombie.playSound(SoundEvents.TNT_PRIMED, 2, 1);
+        zombie.swing(net.minecraft.world.InteractionHand.MAIN_HAND);
+        data.putLong(FUSE, level.getGameTime() + 160);
+    }
+
+    // Their own trade does not kill them
+    private static void blastProof(LivingIncomingDamageEvent event) {
+        if (event.getEntity().getPersistentData().getBoolean(SAPPER)
+                && event.getSource().is(DamageTypeTags.IS_EXPLOSION)) event.setCanceled(true);
     }
 
     // Climbing on each other: each zombie in the pile holds itself on the shoulders of the one below
@@ -127,7 +185,7 @@ final class ZombieHorde {
     // At the edge of a deep gap they lay cobblestone ahead of themselves and walk out onto it
     private static void bridge(ServerLevel level, Zombie zombie, Player prey) {
         double dx = prey.getX() - zombie.getX(), dz = prey.getZ() - zombie.getZ();
-        if (!zombie.onGround() || Math.abs(prey.getY() - zombie.getY()) > 4 || dx * dx + dz * dz > 576
+        if (ZombieBoss.alive() || !zombie.onGround() || Math.abs(prey.getY() - zombie.getY()) > 4 || dx * dx + dz * dz > 576
                 || !level.getGameRules().getBoolean(GameRules.RULE_MOBGRIEFING)) return;
         Direction way = Math.abs(dx) > Math.abs(dz) ? (dx > 0 ? Direction.EAST : Direction.WEST)
                 : (dz > 0 ? Direction.SOUTH : Direction.NORTH);

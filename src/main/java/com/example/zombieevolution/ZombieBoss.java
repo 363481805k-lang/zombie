@@ -39,6 +39,11 @@ public class ZombieBoss {
     // 1250 effective health. Minecraft caps max health at 1024, so he keeps 1000 and takes less damage
     static final float TOUGHNESS = 1000.0F / 1250.0F;
 
+    // The arena's arrival: when it starts rising, is finished, and the cutscene ends (ticks)
+    static final int INTRO_RISE = 40, INTRO_BUILT = 150, INTRO_END = 260;
+    private ServerLevel introLevel; // set only while the arena is rising
+    private int introTime;
+
     private final ServerBossEvent bar = new ServerBossEvent(Component.literal("The OverGrowth"),
             BossEvent.BossBarColor.RED, BossEvent.BossBarOverlay.PROGRESS);
 
@@ -50,6 +55,7 @@ public class ZombieBoss {
         NeoForge.EVENT_BUS.addListener(this::testCommands);
         NeoForge.EVENT_BUS.addListener(this::onLeave);
         NeoForge.EVENT_BUS.addListener(this::onLoad);
+        NeoForge.EVENT_BUS.addListener(this::shelter);
     }
 
     static boolean isBoss(Entity entity) {
@@ -85,12 +91,15 @@ public class ZombieBoss {
             boss.moveTo(at.x + 8, at.y, at.z, 90, 0);
             level.addFreshEntity(boss);
         } else {
-            if (saved.center == null || !level.hasChunkAt(saved.center.offset(28, 0, 28))
-                    || !level.hasChunkAt(saved.center.offset(-28, 0, -28))) {
+            if (saved.center == null || !level.hasChunkAt(saved.center.offset(38, 0, 38))
+                    || !level.hasChunkAt(saved.center.offset(-38, 0, -38))) {
                 source.sendFailure(Component.literal("Stand in the arena first."));
                 return 0;
             }
+            for (int i = 0; i < TREE_CHUNKS * TREE_CHUNKS; i++) clearTrees(level, saved.center, i);
             buildArena(level, saved.center);
+            saved.size = 2;
+            saved.setDirty();
         }
         return 1;
     }
@@ -121,6 +130,13 @@ public class ZombieBoss {
         if (event.getLevel() instanceof ServerLevel level && isBoss(event.getEntity())
                 && reason != null && reason.shouldDestroy()) {
             setAlive(level, false);
+            // a real death: the end of the death scene, or /kill
+            if (reason == Entity.RemovalReason.KILLED
+                    || event.getEntity().getPersistentData().contains(ZombieDeath.DYING)) {
+                BossData saved = data(level);
+                saved.defeated = true;
+                saved.setDirty();
+            }
             bar.removeAllPlayers();
             // /kill skips the death scene but still heals the land
             if (reason == Entity.RemovalReason.KILLED && level == level.getServer().overworld()) {
@@ -143,6 +159,12 @@ public class ZombieBoss {
         return bossAlive;
     }
 
+    // He has been beaten and no other is standing
+    static boolean defeated(ServerLevel level) {
+        BossData data = data(level);
+        return !data.alive && (data.defeated || data.spawned); // spawned covers worlds won before this
+    }
+
     private static void setAlive(ServerLevel level, boolean alive) {
         bossAlive = alive;
         BossData data = data(level);
@@ -158,7 +180,7 @@ public class ZombieBoss {
                 || zombie instanceof net.minecraft.world.entity.monster.ZombifiedPiglin || zombie.hasCustomName()
                 || zombie.getPersistentData().getBoolean(ZombieBossAttacks.MINION)) return false;
         double x = zombie.getX() - center.getX(), z = zombie.getZ() - center.getZ();
-        return x * x + z * z > 26 * 26;
+        return x * x + z * z > 36 * 36;
     }
 
     // Removed outright, not killed, so splitting and other death effects do not go off
@@ -209,11 +231,6 @@ public class ZombieBoss {
         if (flamingHit || (fire && !source.is(DamageTypes.ON_FIRE))) {
             zombie.getPersistentData().putBoolean(BURNING, true);
         }
-
-        if (fire) {
-            float amount = event.getAmount() * 3; // zombies are 3x weaker to fire
-            event.setAmount(amount);
-        }
     }
 
     private static final String BURN_UNTIL = "bloomBurnUntil";
@@ -234,10 +251,15 @@ public class ZombieBoss {
         }
 
         if (flaming) {
-            boss.getPersistentData().putLong(BURN_UNTIL, now + BURN_SECONDS * 20);
+            // blaze powder on the weapon makes this burn longer and hotter
+            var weapon = source.getDirectEntity() instanceof AbstractArrow arrow ? arrow.getWeaponItem()
+                    : ((LivingEntity) source.getDirectEntity()).getMainHandItem();
+            int coats = ZombieInfection.coats(weapon);
+            boss.getPersistentData().putInt(ZombieInfection.BLAZE, coats);
+            boss.getPersistentData().putLong(BURN_UNTIL, now + (BURN_SECONDS + 3 * coats) * 20);
             boss.getPersistentData().putBoolean(IGNITE, true);
         } else if (source.is(DamageTypes.ON_FIRE) && now <= boss.getPersistentData().getLong(BURN_UNTIL)) {
-            event.setAmount(event.getAmount() * 2);
+            event.setAmount(event.getAmount() * 2 * ZombieInfection.blazeBonus(boss));
         } else {
             event.setCanceled(true);
         }
@@ -259,7 +281,7 @@ public class ZombieBoss {
         CompoundTag data = zombie.getPersistentData();
         if (data.getBoolean(IGNITE)) {
             data.remove(IGNITE);
-            zombie.igniteForSeconds(isBoss(zombie) ? BURN_SECONDS : 8);
+            zombie.igniteForSeconds(isBoss(zombie) ? BURN_SECONDS + 3 * data.getInt(ZombieInfection.BLAZE) : 8);
         } else if (!zombie.isOnFire()) {
             data.remove(BURNING);
         }
@@ -292,6 +314,13 @@ public class ZombieBoss {
         ServerLevel level = event.getServer().overworld();
         bossAlive = data(level).alive;
         arenaCenterCache = data(level).center;
+        if (introLevel != null) {
+            if (introLevel == level && arenaCenterCache != null) {
+                rise(level, arenaCenterCache);
+                return;
+            }
+            introLevel = null; // left over from a world that was closed
+        }
         if (event.getServer().getTickCount() % 10 != 0 || level.players().isEmpty()
                 || level.getDifficulty() == Difficulty.PEACEFUL
                 || level.getDayTime() / 24000L < BOSS_DAY) return;
@@ -299,14 +328,34 @@ public class ZombieBoss {
         BossData saved = level.getDataStorage().computeIfAbsent(
                 new SavedData.Factory<>(BossData::new, BossData::load), "zombieevolution_boss");
         if (saved.spawned) return;
+        if (saved.center != null && saved.size < 2 && level.hasChunkAt(saved.center.offset(38, 0, 38))
+                && level.hasChunkAt(saved.center.offset(-38, 0, -38))
+                && level.hasChunkAt(saved.center.offset(38, 0, -38))
+                && level.hasChunkAt(saved.center.offset(-38, 0, 38))) {
+            for (int i = 0; i < TREE_CHUNKS * TREE_CHUNKS; i++) clearTrees(level, saved.center, i);
+            buildArena(level, saved.center);
+            saved.size = 2;
+            saved.setDirty();
+        }
 
         if (saved.center == null) { // build the arena, the Titan stays buried
             ServerPlayer player = level.players().get(0);
             BlockPos column = player.blockPosition().offset(80, 0, 0);
-            if (!level.hasChunkAt(column.offset(28, 0, 28)) || !level.hasChunkAt(column.offset(-28, 0, -28))) return;
+            if (!level.hasChunkAt(column.offset(38, 0, 38)) || !level.hasChunkAt(column.offset(-38, 0, -38))) return;
             BlockPos center = level.getHeightmapPos(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, column);
-            buildArena(level, center);
-            saved.center = center;
+            while (center.getY() > level.getMinBuildHeight() + 1
+                    && (level.getBlockState(center.below()).is(net.minecraft.tags.BlockTags.LOGS)
+                    || level.getBlockState(center.below()).is(net.minecraft.tags.BlockTags.LEAVES)
+                    || level.getBlockState(center.below()).isAir())) center = center.below();
+            saved.center = center; // size is only set once it has finished rising
+            introLevel = level;
+            introTime = 0;
+            for (ServerPlayer viewer : level.players()) {
+                if (viewer.blockPosition().closerThan(center, 160)) {
+                    net.neoforged.neoforge.network.PacketDistributor.sendToPlayer(viewer, new ZombieBossAttacks.Vine(
+                            -1, -1, ZombieBossAttacks.ARENA * 10, center.getX() + 0.5, center.getY(), center.getZ() + 0.5));
+                }
+            }
             saved.setDirty();
             event.getServer().getPlayerList().broadcastSystemMessage(Component.literal(
                     "Something stirs beneath an overgrown arena at X " + center.getX() + ", Y " + center.getY()
@@ -317,7 +366,7 @@ public class ZombieBoss {
         BlockPos center = saved.center;
         for (ServerPlayer player : level.players()) {
             double x = player.getX() - (center.getX() + 0.5), z = player.getZ() - (center.getZ() + 0.5);
-            if (player.isSpectator() || !player.isAlive() || x * x + z * z > 18 * 18
+            if (player.isSpectator() || !player.isAlive() || x * x + z * z > 28 * 28
                     || Math.abs(player.getY() - center.getY()) > 4) continue;
             Zombie boss = createBoss(level);
             if (boss == null) return;
@@ -333,37 +382,121 @@ public class ZombieBoss {
 
     // A ruined, overgrown colosseum: sand floor, podium wall, stepped seating and three tiers of arches
     private void buildArena(ServerLevel level, BlockPos center) {
+        buildRing(level, center, 0, 37);
+        decorate(level, center);
+        overgrow(level, center);
+    }
+
+    // One step of the arrival: the arena pushes up from the middle outwards, then the growth takes it
+    private void rise(ServerLevel level, BlockPos center) {
+        introTime++;
+        // the forest goes first, a chunk a tick so the game does not stall
+        if (introTime <= TREE_CHUNKS * TREE_CHUNKS) clearTrees(level, center, introTime - 1);
+        int span = INTRO_BUILT - INTRO_RISE;
+        if (introTime > INTRO_RISE && introTime <= INTRO_BUILT) {
+            buildRing(level, center, 37.0 * (introTime - INTRO_RISE - 1) / span, 37.0 * (introTime - INTRO_RISE) / span);
+        }
+        if (introTime == INTRO_BUILT) {
+            decorate(level, center);
+            overgrow(level, center);
+            BossData saved = data(level);
+            saved.size = 2;
+            saved.setDirty();
+        }
+        if (introTime >= INTRO_END) introLevel = null;
+    }
+
+    private static final int TREE_RADIUS = 75, TREE_CHUNKS = 11; // 11 chunks square covers the radius
+
+    // Fells the natural trees in one chunk around the arena. Logs are only taken if they hold up wild leaves,
+    // so cabins and other wooden builds are left standing
+    private void clearTrees(ServerLevel level, BlockPos center, int index) {
+        int chunkX = (center.getX() >> 4) + index % TREE_CHUNKS - TREE_CHUNKS / 2;
+        int chunkZ = (center.getZ() >> 4) + index / TREE_CHUNKS - TREE_CHUNKS / 2;
+        var chunk = level.getChunk(chunkX, chunkZ);
+        var pos = new BlockPos.MutableBlockPos();
+        for (int x = chunk.getPos().getMinBlockX(); x <= chunk.getPos().getMaxBlockX(); x++) {
+            for (int z = chunk.getPos().getMinBlockZ(); z <= chunk.getPos().getMaxBlockZ(); z++) {
+                long dx = x - center.getX(), dz = z - center.getZ();
+                if (dx * dx + dz * dz > TREE_RADIUS * TREE_RADIUS) continue;
+                int top = level.getHeight(Heightmap.Types.WORLD_SURFACE, x, z);
+                for (int y = top - 1; y > Math.max(level.getMinBuildHeight(), top - 60); y--) {
+                    BlockState state = level.getBlockState(pos.set(x, y, z));
+                    if (wildLeaves(state)) {
+                        fell(level, pos.immutable());
+                        level.setBlock(pos, Blocks.AIR.defaultBlockState(), 2 | 16);
+                    } else if (state.is(Blocks.VINE) && !ZombiePlaced.is(level, pos)) {
+                        level.setBlock(pos, Blocks.AIR.defaultBlockState(), 2 | 16);
+                    } else if (!state.is(net.minecraft.tags.BlockTags.LOGS)
+                            && !state.getCollisionShape(level, pos).isEmpty()) {
+                        break; // reached the ground or a building
+                    }
+                }
+            }
+        }
+    }
+
+    private static boolean wildLeaves(BlockState state) {
+        return state.is(net.minecraft.tags.BlockTags.LEAVES)
+                && state.hasProperty(net.minecraft.world.level.block.LeavesBlock.PERSISTENT)
+                && !state.getValue(net.minecraft.world.level.block.LeavesBlock.PERSISTENT);
+    }
+
+    // Removes the trunk and branches joined to a leaf
+    private static void fell(ServerLevel level, BlockPos leaf) {
+        var open = new java.util.ArrayDeque<BlockPos>();
+        open.add(leaf);
+        for (int taken = 0; !open.isEmpty() && taken < 400;) {
+            BlockPos from = open.poll();
+            for (BlockPos next : BlockPos.betweenClosed(from.offset(-1, -1, -1), from.offset(1, 1, 1))) {
+                if (!level.getBlockState(next).is(net.minecraft.tags.BlockTags.LOGS)
+                        || ZombiePlaced.is(level, next)) continue;
+                level.setBlock(next, Blocks.AIR.defaultBlockState(), 2 | 16);
+                open.add(next.immutable());
+                taken++;
+            }
+        }
+    }
+
+    // Nothing hurts you while you cannot move
+    private void shelter(LivingIncomingDamageEvent event) {
+        if (introLevel != null && arenaCenterCache != null && event.getEntity() instanceof ServerPlayer player
+                && player.level() == introLevel && player.blockPosition().closerThan(arenaCenterCache, 160)) {
+            event.setCanceled(true);
+        }
+    }
+
+    private void buildRing(ServerLevel level, BlockPos center, double from, double to) {
         var random = level.random;
-        for (int x = -26; x <= 26; x++) {
-            for (int z = -26; z <= 26; z++) {
+        for (int x = -36; x <= 36; x++) {
+            for (int z = -36; z <= 36; z++) {
                 double r = Math.sqrt(x * x + z * z);
-                if (r > 26.5) continue;
+                if (r > 36.5 || r < from || r >= to) continue;
                 boolean tunnel = x > 0 && Math.abs(z) <= 2;
-                double along = Math.atan2(z, x) * 25; // distance round the outer wall
+                double along = Math.atan2(z, x) * 35; // distance round the outer wall
                 int bay = Math.floorMod((int) Math.floor(along), 6);
                 int ruin = (int) Math.max(0, Math.sin(Math.atan2(z, x) * 2 + 2.5) * 9); // one side has fallen
                 for (int y = -1; y <= 22; y++) {
                     BlockState block = Blocks.AIR.defaultBlockState();
                     if (y == -1) {
                         block = floor(level, x, z);
-                    } else if (r > 24.5) { // outer wall
+                    } else if (r > 34.5) { // outer wall
                         boolean cornice = y == 5 || y == 11 || y == 17;
                         int inTier = y % 6;
                         boolean arch = !cornice && y < 17 && bay >= 2 && (inTier < 4 || (bay >= 3 && bay <= 4));
                         if (y <= 17 - ruin && !arch) block = stone(level, cornice);
                         // lanterns set into the pillars under each cornice
-                        if (bay == 0 && inTier == 4 && y <= 17 - ruin && r < 25.5) block = ZombieBlocks.LANTERN.get().defaultBlockState();
-                    } else if (r > 19) { // seating, one step up for each block outward
-                        int height = 4 + (int) (r - 19);
+                        if (bay == 0 && inTier == 4 && y <= 17 - ruin && r < 35.5) block = ZombieBlocks.LANTERN.get().defaultBlockState();
+                    } else if (r > 29) { // seating, one step up for each block outward
+                        int height = 4 + (int) (r - 29);
                         if (y == height && random.nextInt(14) == 0) block = ZombieBlocks.PETAL_BLOCK.get().defaultBlockState();
-                        else if (y < height) block = stone(level, r <= 20 && y == height - 1);
+                        else if (y < height) block = stone(level, r <= 30 && y == height - 1);
                     }
-                    if (tunnel && r > 18 && y >= 0 && y < 5) block = Blocks.AIR.defaultBlockState();
+                    if (tunnel && r > 28 && y >= 0 && y < 5) block = Blocks.AIR.defaultBlockState();
                     level.setBlock(center.offset(x, y, z), block, 2 | 16);
                 }
             }
         }
-        decorate(level, center);
     }
 
     // A rose mosaic in the middle, carved rings, then flagstones broken up by roots and moss
@@ -373,9 +506,9 @@ public class ZombieBoss {
         if (r < 1.5) return ZombieBlocks.LANTERN.get().defaultBlockState();
         if (r < petal - 1) return ZombieBlocks.PETAL_BLOCK.get().defaultBlockState();
         if (r < petal) return ZombieBlocks.CARVED.get().defaultBlockState();
-        if ((int) Math.round(r) == 11 || (int) Math.round(r) == 18) return ZombieBlocks.CARVED.get().defaultBlockState();
+        if ((int) Math.round(r) == 11 || (int) Math.round(r) == 18 || (int) Math.round(r) == 28) return ZombieBlocks.CARVED.get().defaultBlockState();
         double patch = Math.sin(x * 0.45) + Math.sin(z * 0.37 + 2) + Math.sin((x + z) * 0.23);
-        if (patch > 1.2) return (level.random.nextInt(3) == 0 ? ZombieBlocks.ROOT_SOIL : ZombieBlocks.ROT_MOSS)
+        if (patch > 0.4) return (level.random.nextInt(3) == 0 ? ZombieBlocks.ROOT_SOIL : ZombieBlocks.ROT_MOSS)
                 .get().defaultBlockState();
         return (level.random.nextInt(9) == 0 ? ZombieBlocks.ROOT_SOIL : ZombieBlocks.FLAGSTONE)
                 .get().defaultBlockState();
@@ -394,28 +527,95 @@ public class ZombieBoss {
     // Vines down the walls, rotting plants on the sand and four braziers
     private void decorate(ServerLevel level, BlockPos center) {
         var random = level.random;
-        for (int x = -24; x <= 24; x++) {
-            for (int z = -24; z <= 24; z++) {
+        for (int x = -34; x <= 34; x++) {
+            for (int z = -34; z <= 34; z++) {
                 double r = Math.sqrt(x * x + z * z);
-                if (r < 19 && random.nextInt(14) == 0) {
+                if (r < 29 && random.nextInt(6) == 0) {
                     var plant = random.nextInt(3) == 0 ? ZombieBlocks.BLOOM.get() : ZombieBlocks.LITTER.get();
                     var spot = center.offset(x, 0, z);
                     if (plant.defaultBlockState().canSurvive(level, spot)) level.setBlock(spot, plant.defaultBlockState(), 2);
                 }
-                if (r > 19 || r < 17.5 || (x > 0 && Math.abs(z) <= 2)) continue;
+                if (r > 29 || r < 27.5 || (x > 0 && Math.abs(z) <= 2)) continue;
                 for (var side : net.minecraft.core.Direction.Plane.HORIZONTAL) {
                     int nx = x + side.getStepX(), nz = z + side.getStepZ();
-                    if (Math.sqrt(nx * nx + nz * nz) <= 19 || (nx > 0 && Math.abs(nz) <= 2) || random.nextInt(3) == 0) continue;
+                    if (Math.sqrt(nx * nx + nz * nz) <= 29 || (nx > 0 && Math.abs(nz) <= 2) || random.nextInt(3) == 0) continue;
                     var vine = ZombieBlocks.VINE.get().defaultBlockState().setValue(
                             net.minecraft.world.level.block.VineBlock.getPropertyForFace(side), true);
                     for (int y = 3; y >= random.nextInt(3); y--) level.setBlock(center.offset(x, y, z), vine, 2);
                 }
             }
         }
-        for (int[] f : new int[][] {{12, 12}, {12, -12}, {-12, 12}, {-12, -12}}) {
+        for (int[] f : new int[][] {{18, 18}, {18, -18}, {-18, 18}, {-18, -18}}) {
             level.setBlock(center.offset(f[0], -1, f[1]), Blocks.NETHERRACK.defaultBlockState(), 3);
             level.setBlock(center.offset(f[0], 0, f[1]), Blocks.FIRE.defaultBlockState(), 3);
         }
+    }
+
+    // Nature taking the place back: great roots, clumps of leaves, moss and vines over every ledge
+    private void overgrow(ServerLevel level, BlockPos center) {
+        var random = level.random;
+        var root = ZombieBlocks.ROT_STEM.get().defaultBlockState();
+        var leaves = Blocks.AZALEA_LEAVES.defaultBlockState()
+                .setValue(net.minecraft.world.level.block.LeavesBlock.PERSISTENT, true);
+        var flowers = Blocks.FLOWERING_AZALEA_LEAVES.defaultBlockState()
+                .setValue(net.minecraft.world.level.block.LeavesBlock.PERSISTENT, true);
+
+        // roots crawling in from the top of the wall, down over the seats and onto the floor
+        for (int i = 0; i < 18; i++) {
+            double a = i * Math.PI * 2 / 18 + random.nextDouble() * 0.2;
+            for (double r = 35.5; r > 23 + random.nextInt(4); r -= 0.5) {
+                double bend = a + Math.sin(r * 0.5 + i) * 0.06;
+                int x = (int) Math.round(Math.cos(bend) * r), z = (int) Math.round(Math.sin(bend) * r);
+                if (x > 0 && Math.abs(z) <= 3) continue; // keep the way in clear
+                BlockPos top = surface(level, center.offset(x, 0, z));
+                level.setBlock(top, root, 2 | 16);
+                if (r > 31 && random.nextBoolean()) level.setBlock(top.above(), root, 2 | 16);
+            }
+        }
+        // bushy clumps on the seats and along the top of the wall
+        for (int i = 0; i < 90; i++) {
+            double a = random.nextDouble() * Math.PI * 2, r = 30 + random.nextDouble() * 6;
+            int x = (int) Math.round(Math.cos(a) * r), z = (int) Math.round(Math.sin(a) * r);
+            if (x > 0 && Math.abs(z) <= 4) continue;
+            BlockPos top = surface(level, center.offset(x, 0, z));
+            for (BlockPos pos : BlockPos.betweenClosed(top.offset(-2, 0, -2), top.offset(2, 1, 2))) {
+                if (level.getBlockState(pos).isAir() && pos.distSqr(top) <= 1 + random.nextInt(5)) {
+                    level.setBlock(pos, random.nextInt(5) == 0 ? flowers : leaves, 2 | 16);
+                }
+            }
+        }
+        // moss over the floor and vines hanging wherever there is something to cling to
+        for (int x = -36; x <= 36; x++) {
+            for (int z = -36; z <= 36; z++) {
+                if (x * x + z * z > 37 * 37 || (x > 0 && Math.abs(z) <= 2)) continue;
+                BlockPos ground = center.offset(x, 0, z);
+                if (level.getBlockState(ground).isAir() && random.nextInt(5) == 0
+                        && Blocks.MOSS_CARPET.defaultBlockState().canSurvive(level, ground)) {
+                    level.setBlock(ground, Blocks.MOSS_CARPET.defaultBlockState(), 2 | 16);
+                }
+                for (int y = 1; y <= 20; y++) {
+                    BlockPos pos = center.offset(x, y, z);
+                    if (!level.getBlockState(pos).isAir() || random.nextInt(6) != 0) continue;
+                    for (var side : net.minecraft.core.Direction.Plane.HORIZONTAL) {
+                        BlockPos wall = pos.relative(side);
+                        if (!level.getBlockState(wall).isFaceSturdy(level, wall, side.getOpposite())) continue;
+                        var vine = ZombieBlocks.VINE.get().defaultBlockState().setValue(
+                                net.minecraft.world.level.block.VineBlock.getPropertyForFace(side), true);
+                        for (int down = random.nextInt(5); down >= 0; down--) {
+                            if (level.getBlockState(pos.below(down)).isAir()) level.setBlock(pos.below(down), vine, 2 | 16);
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    // The first open space above whatever is built in this column
+    private static BlockPos surface(ServerLevel level, BlockPos column) {
+        int y = 22;
+        while (y > 0 && level.getBlockState(column.above(y - 1)).isAir()) y--;
+        return column.above(y);
     }
 
     private Zombie createBoss(ServerLevel level) {
@@ -437,13 +637,16 @@ public class ZombieBoss {
     }
 
     static class BossData extends SavedData {
-        boolean spawned, alive;
+        boolean spawned, alive, defeated;
+        int size; // which arena was built; 2 is the big one
         BlockPos center; // null until the arena is built
 
         static BossData load(CompoundTag tag, HolderLookup.Provider registries) {
             BossData data = new BossData();
             data.spawned = tag.getBoolean("spawned");
             data.alive = tag.getBoolean("alive");
+            data.defeated = tag.getBoolean("defeated");
+            data.size = tag.getInt("size");
             if (tag.contains("center")) data.center = BlockPos.of(tag.getLong("center"));
             return data;
         }
@@ -452,6 +655,8 @@ public class ZombieBoss {
         public CompoundTag save(CompoundTag tag, HolderLookup.Provider registries) {
             tag.putBoolean("spawned", spawned);
             tag.putBoolean("alive", alive);
+            tag.putBoolean("defeated", defeated);
+            tag.putInt("size", size);
             if (center != null) tag.putLong("center", center.asLong());
             return tag;
         }

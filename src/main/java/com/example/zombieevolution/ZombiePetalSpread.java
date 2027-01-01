@@ -37,9 +37,9 @@ import net.neoforged.neoforge.event.tick.ServerTickEvent;
 
 // Turns the land around the arena into zombie petals, a few chunks at a time. Each chunk only once
 public class ZombiePetalSpread {
-    private static final int RADIUS = 50;
+    private static final int RADIUS = 60;
     private static final int DEPTH = 16;       // how far below the ground it reaches
-    private static final int ARENA = 28;       // the arena itself is left alone
+    private static final int ARENA = 38;       // the arena itself is left alone
     private static final long BUDGET = 4_000_000L; // nanoseconds of work per tick
 
     private final LinkedHashSet<Long> waiting = new LinkedHashSet<>();
@@ -102,7 +102,8 @@ public class ZombiePetalSpread {
         }
 
         long start = System.nanoTime();
-        while (System.nanoTime() - start < BUDGET) {
+        long budget = ZombieBoss.alive() ? BUDGET * 135 / 100 : BUDGET; // 35% faster while the Titan lives
+        while (System.nanoTime() - start < budget) {
             if (current == null) {
                 var queue = waiting.iterator();
                 if (!queue.hasNext()) return;

@@ -30,6 +30,8 @@ final class ZombieInfection {
         NeoForge.EVENT_BUS.addListener(ZombieInfection::splash);
         NeoForge.EVENT_BUS.addListener(net.neoforged.bus.api.EventPriority.HIGH, ZombieInfection::kindle);
         NeoForge.EVENT_BUS.addListener(ZombieInfection::scorch);
+        NeoForge.EVENT_BUS.addListener(ZombieInfection::coat);
+        NeoForge.EVENT_BUS.addListener(net.neoforged.bus.api.EventPriority.LOWEST, ZombieInfection::blazeHit);
     }
 
     private static void tick(ServerTickEvent.Post event) {
@@ -37,7 +39,7 @@ final class ZombieInfection {
         if (server.getTickCount() % 20 != 0) return;
         int stage = ZombieStages.stage(server);
         ServerLevel level = server.overworld();
-        if (stage <= 0) return;
+        if (stage <= 0 || ZombieBoss.defeated(level)) return; // his death ends the infection for good
         for (var player : level.players()) {
             if (player.isSpectator()) continue;
             var under = level.getBlockState(player.getOnPos());
@@ -46,7 +48,9 @@ final class ZombieInfection {
                 if (stage >= 7) player.addEffect(new MobEffectInstance(MobEffects.POISON, 60));
             }
             var random = level.random;
-            for (int i = 0; i < Math.min(stage, 10) * 40; i++) {
+            int attempts = Math.min(stage, 10) * 40;
+            if (ZombieBoss.alive()) attempts = attempts * 135 / 100; // 35% faster while the Titan lives
+            for (int i = 0; i < attempts; i++) {
                 int x = player.getBlockX() + random.nextInt(97) - 48;
                 int z = player.getBlockZ() + random.nextInt(97) - 48;
                 if (!level.hasChunk(x >> 4, z >> 4)) continue;
@@ -82,6 +86,7 @@ final class ZombieInfection {
         } else if (!zombie.isOnFire()) {
             data.remove("realFire");
             data.remove(HOP);
+            data.remove(BLAZE);
         }
         if (data.getBoolean("realFire") && zombie.isOnFire() && zombie.tickCount % 10 == 0 && data.getInt(HOP) < LAST_HOP) {
             int hop = data.getInt(HOP) + 1;
@@ -98,8 +103,64 @@ final class ZombieInfection {
         if (event.getEntity() instanceof Zombie zombie && !ZombieBoss.isBoss(zombie)
                 && event.getSource().is(net.minecraft.tags.DamageTypeTags.IS_FIRE)) {
             // 2x from the source, then 1.5x, 1x and 0.5x with each jump
-            event.setAmount(event.getAmount() * (2 - 0.5F * zombie.getPersistentData().getInt(HOP)));
+            event.setAmount(event.getAmount() * (2 - 0.5F * zombie.getPersistentData().getInt(HOP))
+                    * blazeBonus(zombie));
         }
+    }
+
+    // ---- Blaze powder coating: combine a weapon with blaze powder on an anvil, up to three times ----
+
+    static final String BLAZE = "bloomBlaze";
+    private static final int MAX_COATS = 3;
+
+    static int coats(net.minecraft.world.item.ItemStack weapon) {
+        if (weapon == null) return 0;
+        return weapon.getOrDefault(DataComponents.CUSTOM_DATA, net.minecraft.world.item.component.CustomData.EMPTY)
+                .copyTag().getInt(BLAZE);
+    }
+
+    // Fire does 25% more damage for each coat on the weapon that lit it
+    static float blazeBonus(Zombie zombie) {
+        return 1 + 0.25F * zombie.getPersistentData().getInt(BLAZE);
+    }
+
+    private static void coat(net.neoforged.neoforge.event.AnvilUpdateEvent event) {
+        var weapon = event.getLeft();
+        var item = weapon.getItem();
+        if (!event.getRight().is(net.minecraft.world.item.Items.BLAZE_POWDER)
+                || !(item instanceof net.minecraft.world.item.SwordItem || item instanceof net.minecraft.world.item.AxeItem
+                || item instanceof net.minecraft.world.item.BowItem || item instanceof net.minecraft.world.item.CrossbowItem)
+                || coats(weapon) >= MAX_COATS) return;
+        int next = coats(weapon) + 1;
+        var coated = weapon.copy();
+        net.minecraft.world.item.component.CustomData.update(DataComponents.CUSTOM_DATA, coated,
+                tag -> tag.putInt(BLAZE, next));
+        coated.set(DataComponents.LORE, new net.minecraft.world.item.component.ItemLore(java.util.List.of(
+                net.minecraft.network.chat.Component.literal("Blaze coated " + "I".repeat(next))
+                        .withStyle(net.minecraft.ChatFormatting.GOLD))));
+        event.setOutput(coated);
+        event.setMaterialCost(1);
+        event.setCost(2);
+    }
+
+    // A coated weapon sets zombies alight by itself, for longer with each coat
+    private static void blazeHit(net.neoforged.neoforge.event.entity.living.LivingIncomingDamageEvent event) {
+        if (!(event.getEntity() instanceof Zombie zombie) || zombie.level().isClientSide()
+                || ZombieBoss.isBoss(zombie)) return; // the Titan still needs Fire Aspect or Flame
+        var direct = event.getSource().getDirectEntity();
+        int coats = 0;
+        if (direct instanceof net.minecraft.world.entity.projectile.AbstractArrow arrow) {
+            coats = coats(arrow.getWeaponItem());
+        } else if (direct instanceof net.minecraft.world.entity.LivingEntity attacker
+                && direct == event.getSource().getEntity() && attacker instanceof Player) {
+            coats = coats(attacker.getMainHandItem());
+        }
+        if (coats == 0) return;
+        var data = zombie.getPersistentData();
+        data.putInt(BLAZE, coats);
+        data.putInt(HOP, 0);
+        data.putBoolean("realFire", true);
+        zombie.igniteForSeconds(8 + 3 * coats);
     }
 
     private static void splash(ProjectileImpactEvent event) {

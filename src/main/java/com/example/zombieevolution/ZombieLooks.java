@@ -198,12 +198,12 @@ public class ZombieLooks {
         // Set every time because all zombies share one model. A living overgrown zombie's arms and
         // left leg are drawn by Growths instead
         int s = stage(zombie); // day 0 is a plain zombie, stage 10 fully fungal
-        boolean redrawn = s >= 10 && zombie.getType() == EntityType.ZOMBIE && zombie.deathTime == 0 && !zombie.isBaby()
+        boolean redrawn = s >= 10 && zombie.getType() == EntityType.ZOMBIE && !zombie.isBaby()
                 && ZombieGraphics.zombies() != ZombieGraphics.Detail.NORMAL;
         model.rightArm.visible = !redrawn;
         model.leftArm.visible = !redrawn;
         model.leftLeg.visible = !redrawn;
-        boolean reskinned = s >= 10 && zombie.getType() == EntityType.ZOMBIE && zombie.deathTime == 0
+        boolean reskinned = s >= 10 && zombie.getType() == EntityType.ZOMBIE
                 && ZombieGraphics.zombies() != ZombieGraphics.Detail.NORMAL;
         model.head.visible = !reskinned;
         model.body.visible = !reskinned;
@@ -215,11 +215,6 @@ public class ZombieLooks {
             return;
         }
         if (zombie.deathTime == 0 && s >= 5) animate(event, model, zombie);
-
-        if (zombie.deathTime > 0 && !zombie.isBaby() && s >= 10) {
-            event.setCanceled(true); // replace the normal death with the split
-            split(event, event.getRenderer(), model, zombie);
-        }
     }
 
     @SuppressWarnings("unchecked")
@@ -230,75 +225,6 @@ public class ZombieLooks {
 
     private static ResourceLocation own(String name) {
         return ResourceLocation.fromNamespaceAndPath(ZombieEvolution.MODID, "textures/" + name + ".png");
-    }
-
-    private void split(RenderLivingEvent.Pre<?, ?> event, LivingEntityRenderer<?, ?> renderer,
-                       HumanoidModel<?> model, Zombie zombie) {
-        PoseStack pose = event.getPoseStack();
-        MultiBufferSource buffers = event.getMultiBufferSource();
-        int light = event.getPackedLight();
-        float partial = event.getPartialTick();
-        float fall = Math.min(1.0F, (zombie.deathTime + partial) / 8.0F);
-        ResourceLocation skin = skin(renderer, zombie);
-        ModelPart[] upper = {model.head, model.body, model.rightArm, model.leftArm};
-        ModelPart[] lower = {model.rightLeg, model.leftLeg};
-
-        pose.pushPose();
-        pose.mulPose(Axis.YP.rotationDegrees(180 - Mth.rotLerp(partial, zombie.yBodyRotO, zombie.yBodyRot)));
-        pose.scale(-1, -1, 1);
-        pose.translate(0, -1.501F, 0);
-
-        // Top half tips backward and drops to the ground
-        pose.pushPose();
-        pose.translate(0, 0.75F + 0.6F * fall - 0.7F * Mth.sin(fall * Mth.PI), 1.5F * fall); // flies back
-        pose.mulPose(Axis.XP.rotationDegrees(-85 * fall));
-        pose.translate(0, -0.75F, 0);
-        halfBody(pose, buffers, light, skin, upper, ZombieGraphics.zombies() != ZombieGraphics.Detail.NORMAL);
-        guts(pose, buffers, light, model.body, 12, 1); // spine hanging out below
-        pose.popPose();
-
-        // Legs topple forward
-        pose.pushPose();
-        pose.translate(0, 1.5F, -0.5F * fall); // legs kicked forward
-        pose.mulPose(Axis.XP.rotationDegrees(70 * fall * fall));
-        pose.translate(0, -1.5F, 0);
-        halfBody(pose, buffers, light, skin, lower, ZombieGraphics.zombies() != ZombieGraphics.Detail.NORMAL);
-        model.body.resetPose();
-        guts(pose, buffers, light, model.body, 11, -1); // spine sticking up
-        pose.popPose();
-
-        pose.popPose();
-    }
-
-    private static void halfBody(PoseStack pose, MultiBufferSource buffers, int light,
-                                 ResourceLocation skin, ModelPart[] parts, boolean torn) {
-        VertexConsumer buffer = buffers.getBuffer(
-                RenderType.entityCutoutNoCull(torn ? own("overgrown") : skin));
-        for (ModelPart part : parts) {
-            part.resetPose();
-            part.visible = true;
-            part.render(pose, buffer, light, OverlayTexture.NO_OVERLAY);
-        }
-    }
-
-    // Vertebrae with ribs stubs and dangling veins; direction 1 is down, -1 is up
-    private static void guts(PoseStack pose, MultiBufferSource buffers, int light,
-                             ModelPart body, int start, int direction) {
-        int none = OverlayTexture.NO_OVERLAY;
-        VertexConsumer bone = buffers.getBuffer(RenderType.entityCutoutNoCull(own("bone")));
-        for (int i = 0; i < 4; i++) {
-            float y = start + direction * i * 1.5F;
-            lump(pose, bone, light, none, body, -1, y, -1, 2);
-            spike(pose, bone, light, none, body, -0.5F, y + 0.5F, 1, 2);
-        }
-        VertexConsumer vein = buffers.getBuffer(RenderType.entityCutoutNoCull(own("vein")));
-        float[] xs = {-3.5F, -2.2F, 1.4F, 2.8F};
-        for (int i = 0; i < xs.length; i++) {
-            for (int k = 0; k < 4 + i % 2; k++) {
-                float wiggle = (k % 2) * 0.5F;
-                box(pose, vein, light, none, body, xs[i] + wiggle, start + direction * k, (i % 2) - 0.5F, 0.6F, 1.2F, 0.6F);
-            }
-        }
     }
 
     private static void scale(ModelPart part, float width, float length) {
@@ -368,7 +294,7 @@ public class ZombieLooks {
                            float limbSwing, float limbSwingAmount, float partialTick,
                            float age, float headYaw, float headPitch) {
             ZombieGraphics.Detail detail = ZombieGraphics.zombies();
-            if (zombie.isInvisible() || detail == ZombieGraphics.Detail.NORMAL || zombie.deathTime > 0) return;
+            if (zombie.isInvisible() || detail == ZombieGraphics.Detail.NORMAL) return;
             pose = stack;
             buffers = source;
             light = packed;

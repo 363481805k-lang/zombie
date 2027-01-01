@@ -18,6 +18,7 @@ class ZombieDeathClient {
     private static ZombieDeath.Start scene;
     private static int time;
     private static boolean oldHideGui;
+    private static final int[] HIT_TIMES = {45, 65, 85, 108}; // matches the server's hits
     private static CameraType oldCameraType;
 
     static void init() {
@@ -108,17 +109,29 @@ class ZombieDeathClient {
             }
         }
 
-        // his four back tendrils rear up, swing round and stab him one after another
+        // his four back tendrils rear up off his back, curl round to face him and stab him in turn
+        float yaw = (boss instanceof net.minecraft.world.entity.LivingEntity living ? living.yBodyRot : 0) * Mth.DEG_TO_RAD;
+        Vec3 ahead = new Vec3(-Mth.sin(yaw), 0, Mth.cos(yaw)), side = new Vec3(Mth.cos(yaw), 0, Mth.sin(yaw));
         for (int i = 0; i < 4; i++) {
-            float reach = Mth.clamp((age - 25 - i * 20) / 20, 0, 1);
-            double side = i % 2 == 0 ? -1 : 1, a = i * Math.PI / 2 + 0.7;
-            Vec3 root = at.add(side * 0.6, i < 2 ? 4.8 : 3.4, 0);
-            Vec3 chest = at.add(Math.cos(a) * 0.3, 2.5 + i * 0.6, Math.sin(a) * 0.3);
-            if (reach <= 0) { // still writhing in the air
-                Vec3 wild = root.add(Math.cos(a + age * 0.2) * 4, 2 + Math.sin(age * 0.3 + i), Math.sin(a + age * 0.2) * 4);
-                ZombieVineRenderer.rope(pose, out, mc, root, wild, 1, 1.5, 0.5, age + i * 4, 1.4F);
-            } else {
-                ZombieVineRenderer.rope(pose, out, mc, root, chest, reach, 6, 0.4 * (1 - reach), age + i * 4, 1.6F);
+            double s = i % 2 == 0 ? -1 : 1, high = i < 2 ? 1 : 0;
+            Vec3 root = at.add(0, 3.6 + high * 1.2, 0).subtract(ahead.scale(0.8)).add(side.scale(s * 0.6));
+            // where it hangs before striking: out in front of him, point toward his chest
+            Vec3 poised = at.add(ahead.scale(4.5 + Math.sin(age * 0.17 + i) * 0.4))
+                    .add(side.scale(s * (2.5 - high))).add(0, 3 + high * 2.5 + Math.sin(age * 0.23 + i * 2) * 0.4, 0);
+            Vec3 wound = at.add(ahead.scale(0.2)).add(side.scale(s * 0.3)).add(0, 2.6 + i * 0.5, 0);
+            float strike = Mth.clamp((age - (HIT_TIMES[i] - 8)) / 8, 0, 1);
+            Vec3 tip = poised.lerp(wound, strike * strike * strike);
+            Vec3 outward = at.add(side.scale(s * 5)).add(0, 6 + high * 2, 0).subtract(ahead.scale(1.5));
+            Vec3 front = tip.add(ahead.scale(3)).add(side.scale(s * 1.5)).add(0, 1, 0);
+            float grown = Mth.clamp((age - i * 3) / 18, 0, 1);
+
+            Vec3 last = root;
+            for (int k = 1; k <= 16 && k <= grown * 16; k++) { // one smooth curve from back to point
+                double t = k / 16.0, u = 1 - t;
+                Vec3 next = root.scale(u * u * u).add(outward.scale(3 * u * u * t))
+                        .add(front.scale(3 * u * t * t)).add(tip.scale(t * t * t));
+                ZombieVineRenderer.piece(pose, out, mc, last, next, 2.2F - k * 0.1F);
+                last = next;
             }
         }
         // then more burst from the ground, lash on and haul him down

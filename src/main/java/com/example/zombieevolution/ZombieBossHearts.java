@@ -145,14 +145,14 @@ class ZombieBossHearts {
     private static void sprout(ServerLevel level, Zombie boss) {
         remove(level, boss); // any left over from the last time
         BlockPos arena = level == level.getServer().overworld() ? ZombieBoss.arenaCenter(level) : null;
-        Vec3 middle = arena != null && arena.getCenter().distanceTo(boss.position()) < 40
+        Vec3 middle = arena != null && arena.getCenter().distanceTo(boss.position()) < 64
                 ? Vec3.atBottomCenterOf(arena) : boss.position();
         List<Long> placed = new ArrayList<>();
         double turn = level.random.nextDouble() * Math.PI * 2;
         for (int tries = 0; tries < 30 && placed.size() < 3; tries++) {
             double a = turn + tries * Math.PI * 2 / 3 + (tries / 3) * 0.4;
             BlockPos pos = ZombieBossAttacks.floor(level,
-                    BlockPos.containing(middle.add(Math.cos(a) * 14, 0, Math.sin(a) * 14)));
+                    BlockPos.containing(middle.add(Math.cos(a) * 21, 0, Math.sin(a) * 21)));
             if (pos == null || !IntStream.rangeClosed(0, HEIGHT)
                     .allMatch(y -> level.getBlockState(pos.above(y)).canBeReplaced())) continue;
             for (int y = 0; y < HEIGHT; y++) {
