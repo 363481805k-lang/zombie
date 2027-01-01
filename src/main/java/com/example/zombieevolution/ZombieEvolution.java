@@ -51,7 +51,6 @@ public class ZombieEvolution {
 
     public ZombieEvolution(net.neoforged.bus.api.IEventBus modBus) {
         ZombieBlocks.register(modBus);
-        ZombieLands.register();
         Sandworm.register(modBus);
         if (net.neoforged.fml.loading.FMLEnvironment.dist.isClient()) SandwormRenderer.register(modBus);
         ZombieCutscene.register(modBus);

@@ -341,7 +341,6 @@ public class ZombieBoss {
         if (saved.center == null) { // build the arena, the Titan stays buried
             ServerPlayer player = level.players().get(0);
             BlockPos column = player.blockPosition().offset(80, 0, 0);
-            if (ZombieLands.nearLandmark(column)) return; // never bulldoze the temple or the village
             if (!level.hasChunkAt(column.offset(38, 0, 38)) || !level.hasChunkAt(column.offset(-38, 0, -38))) return;
             BlockPos center = level.getHeightmapPos(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, column);
             while (center.getY() > level.getMinBuildHeight() + 1
