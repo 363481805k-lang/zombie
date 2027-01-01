@@ -534,8 +534,9 @@ public class ZombieBossAttacks {
             return false;
         }
         if (lash.kind == WALL) { // measure again from where you were caught
-            lash.spot = wall(level, player);
-            if (lash.spot == null) return false;
+            Vec3 end = wall(level, player);
+            if (end == null) return false; // keep the old spot: letting go still sends it
+            lash.spot = end;
         }
         player.stopRiding();
         lash.sneaking = player.isShiftKeyDown();
