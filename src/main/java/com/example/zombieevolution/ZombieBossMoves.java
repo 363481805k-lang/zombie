@@ -350,7 +350,7 @@ class ZombieBossMoves {
         Vec3 to = p.position().subtract(m.origin).multiply(1, 0, 1);
         if (to.lengthSqr() > 0.01) m.facing = to.normalize();
         if (m.age >= 30 && m.age <= 60 && m.age % 10 == 0) fire(level, m, p);
-        m.shots.removeIf(shot -> !fly(level, m, shot));
+        m.shots.removeIf(flying -> !fly(level, m, flying));
         return m.age < ZombieBossAttacks.GUN_END || !m.shots.isEmpty();
     }
 
