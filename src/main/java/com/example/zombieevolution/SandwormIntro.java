@@ -16,6 +16,7 @@ import net.minecraft.client.resources.sounds.SoundInstance;
 import net.minecraft.core.particles.BlockParticleOption;
 import net.minecraft.core.particles.ParticleTypes;
 import net.minecraft.network.chat.Component;
+import net.minecraft.world.entity.player.PlayerModelPart;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.sounds.SoundEvent;
 import net.minecraft.sounds.SoundEvents;
@@ -117,6 +118,12 @@ final class SandwormIntro {
             @Override
             public PlayerSkin getSkin() {
                 return real.getSkin();
+            }
+
+            // hat, jacket, sleeves, trouser legs and cape, as the real player has them set
+            @Override
+            public boolean isModelPartShown(PlayerModelPart part) {
+                return real.isModelPartShown(part);
             }
 
             @Override

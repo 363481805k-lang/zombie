@@ -24,6 +24,8 @@ final class ZombieHorde {
     private static final String ARMED = "bloomArmed", COOL = "bloomWeaponCool";
     private static final String SAPPER = "bloomSapper", FUSE = "bloomSapperNext";
     private static final float SAPPER_CHANCE = 0.08F; // share of wild zombies that carry TNT
+    private static final String BOOM = "bloomSapperBoom";
+    private static final double BLOW_RANGE = 3, THROW_MIN = 6, THROW_MAX = 24; // in blocks
 
     static void register() {
         NeoForge.EVENT_BUS.addListener(ZombieHorde::tick);
@@ -45,6 +47,7 @@ final class ZombieHorde {
     private static void tick(EntityTickEvent.Post event) {
         if (!(event.getEntity() instanceof Zombie zombie) || !(zombie.level() instanceof ServerLevel level)
                 || zombie.getType() != EntityType.ZOMBIE || ZombieBoss.isBoss(zombie) || !zombie.isAlive()) return;
+        if (bomb(level, zombie)) return; // it blew itself up
         if (zombie.getPersistentData().getBoolean(SAPPER)) sap(level, zombie);
         if (level.getDayTime() / 24000L >= 25 && zombie.getTarget() instanceof Player prey && !zombie.isNoAi() && !zombie.isBaby()) {
             if (!pile(level, zombie, prey)) bridge(level, zombie, prey);
@@ -93,20 +96,51 @@ final class ZombieHorde {
             target.hurtMarked = true;
             zombie.playSound(SoundEvents.FISHING_BOBBER_RETRIEVE, 2, 0.8F);
             cool = 90;
-        } else if (held.is(Items.TNT) && distance < 9 && !data.getBoolean(SAPPER)
-                && level.getGameRules().getBoolean(GameRules.RULE_MOBGRIEFING)) { // one throw each
-            PrimedTnt tnt = new PrimedTnt(level, zombie.getX(), zombie.getEyeY(), zombie.getZ(), zombie);
-            tnt.setFuse(50);
-            tnt.setDeltaMovement(aim.x * 0.07, 0.35, aim.z * 0.07);
-            level.addFreshEntity(tnt);
-            zombie.playSound(SoundEvents.TNT_PRIMED, 2, 1);
-            zombie.setItemSlot(EquipmentSlot.MAINHAND, ItemStack.EMPTY);
-            cool = 60;
         }
         if (cool > 0) {
             zombie.swing(net.minecraft.world.InteractionHand.MAIN_HAND);
             data.putLong(COOL, level.getGameTime() + cool);
         }
+    }
+
+    // TNT zombies lob it at players who are far off, and blow themselves up next to one. True once it has
+    private static boolean bomb(ServerLevel level, Zombie zombie) {
+        var data = zombie.getPersistentData();
+        long now = level.getGameTime();
+        if (data.contains(BOOM)) { // lit: nothing stops it now, short of killing it
+            if (now < data.getLong(BOOM)) {
+                level.sendParticles(ParticleTypes.SMOKE, zombie.getX(), zombie.getY() + 1.2, zombie.getZ(), 4, 0.25, 0.4, 0.25, 0);
+                return false;
+            }
+            level.explode(zombie, zombie.getX(), zombie.getY() + 0.5, zombie.getZ(), 3,
+                    net.minecraft.world.level.Level.ExplosionInteraction.MOB);
+            zombie.discard();
+            return true;
+        }
+        if (!data.getBoolean(SAPPER) && !zombie.getMainHandItem().is(Items.TNT)) return false;
+        if (zombie.isNoAi() || zombie.isBaby() || ZombieBoss.alive() || data.getBoolean(ZombieBossAttacks.MINION)
+                || !(zombie.getTarget() instanceof Player prey) || prey.isCreative() || prey.isSpectator()
+                || !zombie.hasLineOfSight(prey)) return false;
+
+        double distance = zombie.distanceTo(prey);
+        if (distance <= BLOW_RANGE) {
+            data.putLong(BOOM, now + 20); // one second to get away
+            zombie.playSound(SoundEvents.CREEPER_PRIMED, 2, 0.8F);
+        } else if (distance >= THROW_MIN && distance <= THROW_MAX && now >= data.getLong(FUSE)
+                && level.getGameRules().getBoolean(GameRules.RULE_MOBGRIEFING)) {
+            // work out the arc that lands it at their feet, given how primed TNT falls and slows
+            int flight = 16 + (int) (distance * 0.8);
+            double reach = (1 - Math.pow(0.98, flight)) / 0.02;
+            Vec3 aim = prey.position().subtract(zombie.getX(), zombie.getEyeY(), zombie.getZ());
+            PrimedTnt tnt = new PrimedTnt(level, zombie.getX(), zombie.getEyeY(), zombie.getZ(), zombie);
+            tnt.setFuse(flight + 10);
+            tnt.setDeltaMovement(aim.x / reach, (aim.y + 2 * flight) / reach - 1.96, aim.z / reach);
+            level.addFreshEntity(tnt);
+            zombie.playSound(SoundEvents.TNT_PRIMED, 2, 1);
+            zombie.swing(net.minecraft.world.InteractionHand.MAIN_HAND);
+            data.putLong(FUSE, now + 80);
+        }
+        return false;
     }
 
     // Some zombies that turn up on their own are TNT zombies
@@ -158,7 +192,8 @@ final class ZombieHorde {
 
     // Their own trade does not kill them
     private static void blastProof(LivingIncomingDamageEvent event) {
-        if (event.getEntity().getPersistentData().getBoolean(SAPPER)
+        if ((event.getEntity().getPersistentData().getBoolean(SAPPER)
+                || event.getEntity() instanceof Zombie zombie && zombie.getMainHandItem().is(Items.TNT))
                 && event.getSource().is(DamageTypeTags.IS_EXPLOSION)) event.setCanceled(true);
     }
 

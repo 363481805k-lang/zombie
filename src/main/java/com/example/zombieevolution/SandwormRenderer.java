@@ -32,7 +32,8 @@ class SandwormRenderer extends EntityRenderer<Sandworm> {
             ROCK = ResourceLocation.withDefaultNamespace("textures/block/sandstone.png"),
             ACID = ResourceLocation.withDefaultNamespace("textures/block/lime_concrete_powder.png"),
             SLIME = ResourceLocation.withDefaultNamespace("textures/block/slime_block.png"),
-            EMBER = ResourceLocation.withDefaultNamespace("textures/block/orange_concrete_powder.png");
+            EMBER = ResourceLocation.withDefaultNamespace("textures/block/orange_concrete_powder.png"),
+            WHITE = ResourceLocation.withDefaultNamespace("textures/block/white_concrete.png");
 
     private final ModelPart cube; // one block, centred; every piece is this, stretched
     private PoseStack pose;
@@ -121,6 +122,11 @@ class SandwormRenderer extends EntityRenderer<Sandworm> {
         if (worm.deathTime == 0) effects(worm, state, worm.stateTime + partial, worm.tickCount + partial);
         if (state == Sandworm.TUNNEL || state == Sandworm.MARK) return;
         char_(hurt);
+        if (WormAttacks.body(state) && worm.deathTime == 0) {
+            wholeBody(worm, state, worm.stateTime + partial, worm.tickCount + partial);
+            char_(0);
+            return;
+        }
         if (spec != null && worm.deathTime == 0) {
             float time = worm.stateTime + partial;
             if (time >= spec[0]) {
@@ -150,7 +156,7 @@ class SandwormRenderer extends EntityRenderer<Sandworm> {
             sink = 15 * down;
             open = 30 + 55 * down;
         } else if (state == Sandworm.RISE) {
-            sink = 14 * (1 - ease(t / 18));
+            sink = 14 * (1 - ease(t / 13));
             open = 30 + 50 * (1 - ease(t / 22));
         } else if (state == Sandworm.SPRAY) {
             float up = ease(t / 12) * (1 - ease((t - 35) / 10));
@@ -158,8 +164,8 @@ class SandwormRenderer extends EntityRenderer<Sandworm> {
             y -= up * 0.8F;
             open = 30 - 25 * up;
         } else if (state == Sandworm.BURROW) {
-            sink = 15 * ease(t / 30);
-            open = 30 + 55 * ease(t / 12);
+            sink = 15 * ease(t / 12);
+            open = 30 + 55 * ease(t / 8);
         } else if (state == Sandworm.ERUPT) {
             sink = 14 * (1 - ease(t / 8));
             float settle = ease((t - 14) / 16);
@@ -317,6 +323,7 @@ class SandwormRenderer extends EntityRenderer<Sandworm> {
 
     // The toothed blossom on the end of the neck; +y is forward, open is how far the petals spread, in degrees
     private void head(float open) {
+        jaws(open);
         box(HIDE, 0, 0.3F, 0, 3.5F, 1.4F, 3.5F);
         box(VINE, 0, 0.85F, 0, 3.75F, 0.35F, 3.75F);
         box(MOUTH, 0, 1.05F, 0, 3.0F, 0.15F, 3.0F);
@@ -337,6 +344,27 @@ class SandwormRenderer extends EntityRenderer<Sandworm> {
             box(BLOOM_IN, 0, 0.95F, -0.17F, 1.2F, 1.7F, 0.08F);
             box(BLOOM_EDGE, 0, 2.25F, 0, 1.2F, 0.7F, 0.24F);
             thorn(0, 2.5F, 0, 0, 0.8F);
+            pose.popPose();
+        }
+    }
+
+    // Four hooked mandibles that work as it breathes, with burning eyes between them
+    private void jaws(float open) {
+        float work = Mth.sin(net.minecraft.Util.getMillis() / 160F) * 9;
+        for (int i = 0; i < 4; i++) {
+            pose.pushPose();
+            pose.mulPose(Axis.YP.rotationDegrees(45 + i * 90));
+            pose.translate(0, 0.5F, 1.85F);
+            pose.mulPose(Axis.XP.rotationDegrees(open * 0.4F + work));
+            box(VINE, 0, 0.7F, 0.15F, 0.5F, 1.5F, 0.4F);
+            pose.translate(0, 1.4F, 0.15F);
+            pose.mulPose(Axis.XP.rotationDegrees(-48));
+            thorn(0, 0, 0, 0, 1.8F);
+            pose.popPose();
+            pose.pushPose();
+            pose.mulPose(Axis.YP.rotationDegrees(i * 90));
+            glow(EMBER, 0, 0.35F, 1.79F, 0.55F, 0.28F, 0.08F);
+            aura(0, 0.35F, 1.85F, 1, 0.65F, 0.1F, 0xFF7A18, 0.35F);
             pose.popPose();
         }
     }
@@ -373,9 +401,368 @@ class SandwormRenderer extends EntityRenderer<Sandworm> {
         }
     }
 
+    // ---- the newer attacks ----
+
+    // Each attack has its own colour, so you learn to read it at a glance
+    private static int hue(int state) {
+        return switch (state) {
+            case WormAttacks.TAILSLAM, WormAttacks.TIMBER -> 0xFF5A1E;
+            case WormAttacks.COIL, WormAttacks.CAGE -> 0xE0306A;
+            case WormAttacks.ROLL, WormAttacks.QUAKE -> 0xFFA726;
+            case WormAttacks.CYCLONE, WormAttacks.PETALS -> 0xFF5FC8;
+            case WormAttacks.SLITHER, WormAttacks.GEYSERS -> 0x8CFF3A;
+            case WormAttacks.FISSURE, WormAttacks.SPIRAL -> 0xFFD23A;
+            case WormAttacks.SKYTHORNS -> 0xFFF0C8;
+            case WormAttacks.BLOOMS -> 0xB45CFF;
+            default -> 0xFF3B10; // burning seeds
+        };
+    }
+
+    // Colour you can see through, lit from inside
+    private void aura(float x, float y, float z, float w, float h, float d, int rgb, float alpha) {
+        int a = (int) (Mth.clamp(alpha, 0, 1) * 255);
+        if (a < 4 || w <= 0 || h <= 0 || d <= 0) return;
+        pose.pushPose();
+        pose.translate(x, y, z);
+        pose.scale(w, h, d);
+        cube.render(pose, buffer.getBuffer(RenderType.entityTranslucentEmissive(WHITE)),
+                net.minecraft.client.renderer.LightTexture.FULL_BRIGHT, OverlayTexture.NO_OVERLAY, a << 24 | rgb);
+        pose.popPose();
+    }
+
+    // A ball of light: a hot core inside two soft shells turned against each other
+    private void orb(Vec3 where, float size, int rgb, float alpha, float spin) {
+        if (size < 0.1F) return;
+        at(where);
+        aura(0, 0, 0, size * 0.45F, size * 0.45F, size * 0.45F, 0xFFF6E0, alpha);
+        for (int i = 1; i <= 2; i++) {
+            pose.mulPose(Axis.YP.rotationDegrees(spin * i + 45));
+            pose.mulPose(Axis.XP.rotationDegrees(35 * i));
+            float wide = size * (0.5F + i * 0.25F);
+            aura(0, 0, 0, wide, wide, wide, rgb, alpha * (0.5F / i));
+        }
+        pose.popPose();
+    }
+
+    // A streak of light between two places in the world: bright thread inside a soft sheath
+    private void streak(Vec3 a, Vec3 b, float thick, int rgb, float alpha) {
+        Vec3 way = b.subtract(a);
+        double length = way.length();
+        if (length < 0.05 || alpha <= 0) return;
+        way = way.normalize();
+        at(a.add(b).scale(0.5));
+        pose.mulPose(new org.joml.Quaternionf().rotationTo(0, 1, 0, (float) way.x, (float) way.y, (float) way.z));
+        aura(0, 0, 0, thick * 0.3F, (float) length, thick * 0.3F, 0xFFF6E0, alpha);
+        aura(0, 0, 0, thick, (float) length, thick, rgb, alpha * 0.45F);
+        pose.popPose();
+    }
+
+    // A true circle of light lying on the ground
+    private void halo(Vec3 where, float radius, float thick, int rgb, float alpha, float turn) {
+        if (radius < 0.3F || alpha <= 0) return;
+        int count = Mth.clamp((int) (radius * 3), 20, 72);
+        float length = radius * Mth.TWO_PI / count * 1.02F;
+        at(where);
+        for (int i = 0; i < count; i++) {
+            float a = turn + i * Mth.TWO_PI / count;
+            pose.pushPose();
+            pose.translate(Mth.cos(a) * radius, 0.18F, Mth.sin(a) * radius);
+            pose.mulPose(Axis.YP.rotation(-a));
+            aura(0, 0, 0, thick, 0.12F, length, rgb, alpha);
+            if (i % 4 == 0) aura(0, 1.1F, 0, thick * 0.25F, 2.2F, thick * 0.25F, rgb, alpha * 0.4F);
+            pose.popPose();
+        }
+        pose.popPose();
+    }
+
+    // The warning: a fixed rim, and an inner circle that reaches it the moment the blow lands
+    private void warning(Vec3 where, float radius, float p, int rgb, float age) {
+        p = Mth.clamp(p, 0, 1);
+        float beat = p > 0.75F ? 0.75F + 0.25F * Mth.sin(age * 2.2F) : 0.8F;
+        halo(where, radius, 0.35F, rgb, beat, age * 0.03F);
+        halo(where.add(0, 0.05, 0), radius * p, 0.9F, rgb, 0.25F + 0.4F * p, -age * 0.05F);
+        at(where);
+        for (int i = 0; i < 6; i++) { // runes circling inside
+            pose.pushPose();
+            pose.mulPose(Axis.YP.rotationDegrees(i * 60 + age * 5));
+            aura(0, 0.2F, radius * 0.6F, 0.25F, 0.1F, radius * 0.35F, rgb, 0.3F + 0.5F * p);
+            pose.popPose();
+        }
+        pose.popPose();
+    }
+
+    // The blow: flash, two rings racing out, a pillar of light and sparks thrown up
+    private void impact(Vec3 where, float radius, float since, int rgb) {
+        if (since < 0 || since > 16) return;
+        float p = since / 16F, out = 1 - (1 - p) * (1 - p), fade = 1 - p;
+        orb(where.add(0, 1, 0), radius * 1.5F * ease(since / 3), rgb, fade * fade, since * 9);
+        halo(where, radius * (0.4F + 1.4F * out), 1.4F * fade, rgb, fade, 0);
+        halo(where.add(0, 0.1, 0), radius * (0.2F + out), 0.6F * fade, 0xFFF6E0, fade, 0.2F);
+        streak(where, where.add(0, 6 + radius * 3 * out, 0), radius * 0.6F * fade, rgb, fade);
+        for (int i = 0; i < 14; i++) {
+            float a = i * 2.4F, speed = radius * (0.08F + (i % 4) * 0.035F), lift = 0.9F + (i % 3) * 0.45F;
+            Vec3 now = where.add(Mth.cos(a) * speed * since, lift * since - 0.07F * since * since,
+                    Mth.sin(a) * speed * since);
+            Vec3 tail = now.subtract(Mth.cos(a) * speed, lift - 0.14F * since, Mth.sin(a) * speed);
+            streak(tail, now, 0.45F * fade, rgb, fade);
+        }
+    }
+
+    // The spine with its corners rounded off, two pieces to each joint
+    private static List<Vec3> smooth(List<Vec3> points) {
+        List<Vec3> out = new java.util.ArrayList<>();
+        int last = points.size() - 1;
+        for (int i = 0; i < last; i++) {
+            Vec3 a = points.get(Math.max(0, i - 1)), b = points.get(i), c = points.get(i + 1),
+                    d = points.get(Math.min(last, i + 2));
+            out.add(b);
+            out.add(b.add(c).scale(9 / 16.0).subtract(a.add(d).scale(1 / 16.0)));
+        }
+        out.add(points.get(last));
+        return out;
+    }
+
+    // The entire animal, laid along the shape the server is hitting with
+    private void wholeBody(Sandworm worm, int state, float t, float age) {
+        List<Vec3> marks = worm.marks();
+        if (marks.isEmpty()) return;
+        List<Vec3> spine = smooth(WormAttacks.spine(state, t, new Vec3(originX, originY, originZ), marks));
+        int count = spine.size(), rgb = hue(state);
+        for (int i = count - 1; i >= 0; i--) {
+            Vec3 here = spine.get(i);
+            if (here.y < originY - 10) continue; // under the sand
+            Vec3 way = spine.get(Math.max(0, i - 1)).subtract(spine.get(Math.min(count - 1, i + 1)));
+            float gap = (float) Mth.clamp(way.length() / (i == 0 || i == count - 1 ? 1 : 2), 1.5, 5);
+            way = way.lengthSqr() < 0.001 ? new Vec3(0, 1, 0) : way.normalize();
+            float u = i / (float) (count - 1);
+            at(here);
+            pose.mulPose(new org.joml.Quaternionf().rotationTo(0, 1, 0, (float) way.x, (float) way.y, (float) way.z));
+            if (i == 0) {
+                pose.scale(SIZE * 0.72F, SIZE * 0.72F, SIZE * 0.72F);
+                head(35 + 20 * Mth.sin(age * 0.5F));
+                crown(age);
+            } else {
+                // thick behind the neck, fining away to the tail, and breathing as it goes
+                float width = (12.5F - 7 * u * u) * (1 + 0.05F * Mth.sin(age * 0.45F - i * 0.35F));
+                for (int turn = 0; turn < 4; turn++) {
+                    box(HIDE, 0, 0, 0, width * (1 - turn * 0.004F), gap * (1.5F - turn * 0.05F), width * (1 - turn * 0.004F));
+                    pose.mulPose(Axis.YP.rotationDegrees(22.5F));
+                }
+                pose.mulPose(Axis.YP.rotationDegrees(-90));
+                if (i % 2 == 0) { // overlapping armour down the back, a pale belly, and a vein that pulses with light
+                    pose.pushPose();
+                    pose.translate(0, 0, -width * 0.52F);
+                    pose.mulPose(Axis.XP.rotationDegrees(-14));
+                    box(VINE, 0, 0, 0, width * 0.62F, gap * 1.7F, width * 0.1F);
+                    box(TOOTH, 0, gap * 0.8F, -width * 0.04F, width * 0.4F, 0.35F, width * 0.08F);
+                    pose.popPose();
+                    box(STALK, 0, 0, width * 0.49F, width * 0.5F, gap * 1.2F, width * 0.1F);
+                    float pulse = 0.5F + 0.5F * Mth.sin(age * 0.6F + i * 0.45F);
+                    for (int side = -1; side <= 1; side += 2) {
+                        aura(side * width * 0.54F, 0, 0, 0.35F, gap * 1.6F, 0.9F, rgb, 0.25F + 0.75F * pulse * pulse);
+                    }
+                }
+                if (i % 4 == 0) thorn(0, 0, -width * 0.56F, -72, width * 0.55F);
+                cracks(width * 1.03F, gap, i);
+                if (i == count - 1) {
+                    pose.translate(0, -3, 0);
+                    mace(2.8F);
+                }
+            }
+            pose.popPose();
+            if (here.y - originY < 6 && i % 5 == 0) { // sand torn up where it touches
+                at(new Vec3(here.x, originY, here.z));
+                for (int k = 0; k < 9; k++) {
+                    float a = k * 2.4F + i, p = (age * 0.11F + k * 0.111F) % 1;
+                    grain(k % 3 == 0 ? ROCK : SAND, Mth.cos(a) * (5 + 8 * p), Mth.sin(p * Mth.PI) * (4 + k % 3 * 2),
+                            Mth.sin(a) * (5 + 8 * p), 1.7F * (1 - p), age * 15 + k * 40);
+                }
+                pose.popPose();
+            }
+        }
+        trails(state, t, marks, rgb);
+    }
+
+    // Swooshes following the fast parts, drawn from where they really were a few ticks ago
+    private void trails(int state, float t, List<Vec3> marks, int rgb) {
+        if (t < WormAttacks.WARN || state == WormAttacks.COIL) return;
+        Vec3 o = new Vec3(originX, originY, originZ);
+        List<Vec3> newer = WormAttacks.spine(state, t, o, marks);
+        for (int k = 1; k <= 7; k++) {
+            List<Vec3> older = WormAttacks.spine(state, t - k * 0.7F, o, marks);
+            float fade = 1 - k / 8F;
+            for (int i = 2; i < newer.size(); i += 4) {
+                Vec3 a = newer.get(i), b = older.get(i);
+                if (a.y > o.y - 2 && a.distanceTo(b) > 0.8) streak(b, a, 3.2F * fade, rgb, 0.55F * fade);
+            }
+            newer = older;
+        }
+    }
+
+    // Warnings, then the strike itself
+    private void attackEffects(Sandworm worm, int state, float t, float age) {
+        List<Vec3> marks = worm.marks();
+        if (marks.isEmpty()) return;
+        Vec3 o = new Vec3(originX, originY, originZ);
+        int rgb = hue(state);
+        if (t < 16) { // the roar: power gathering over its head, and a ring washing out
+            orb(o.add(0, 30, 0), 12 * ease(t / 8) * (1 - ease((t - 10) / 6)), rgb, 0.9F, age * 12);
+            halo(o, 4 + t * 3.5F, 1.2F, rgb, 1 - t / 16, 0);
+        }
+        if (WormAttacks.body(state)) { // light up where the body is about to be
+            float[] when = state == WormAttacks.TAILSLAM ? new float[] {30, 64}
+                    : state == WormAttacks.TIMBER ? new float[] {46} : new float[] {WormAttacks.WARN + 12};
+            for (float hit : when) {
+                if (t >= hit || t < hit - 22) continue;
+                List<Vec3> coming = WormAttacks.spine(state, hit, o, marks);
+                for (int i = 8; i < coming.size(); i += 3) {
+                    warning(new Vec3(coming.get(i).x, o.y, coming.get(i).z), 5, (t - hit + 22) / 22, rgb, age);
+                }
+            }
+            if (state == WormAttacks.TAILSLAM) {
+                for (int n = 0; n < Math.min(2, marks.size()); n++) {
+                    int hit = n == 0 ? 30 : 64;
+                    Vec3 tip = WormAttacks.spine(state, hit, o, marks).get(24);
+                    impact(tip, 11, t - hit, rgb);
+                    shockwave(tip, 12, t - hit);
+                }
+            }
+            if (state == WormAttacks.TIMBER) {
+                List<Vec3> down = WormAttacks.spine(state, 46, o, marks);
+                for (int i = 1; i < down.size(); i += 5) impact(down.get(i), 9, t - 46 - i / 10F, rgb);
+                shockwave(down.get(5), 18, t - 46);
+            }
+            if (state == WormAttacks.COIL) {
+                warning(marks.get(0), 8, (t - 40) / 38, rgb, age);
+                impact(marks.get(0), 11, t - 78, rgb);
+                shockwave(marks.get(0), 10, t - 78);
+            }
+        } else if (state == WormAttacks.PETALS) {
+            if (t < 16) charge(o.add(0, 22, 0), t / 16, age);
+            List<Vec3> now = WormAttacks.blades((int) t, o);
+            for (Vec3 blade : now) {
+                Vec3 out = blade.subtract(o).multiply(1, 0, 1).normalize();
+                streak(blade.subtract(out.scale(7)), blade, 1.8F, rgb, 0.7F);
+                orb(blade, 3.2F, rgb, 0.55F, age * 20);
+                at(blade);
+                pose.mulPose(Axis.YP.rotationDegrees(age * 47));
+                for (int i = 0; i < 5; i++) {
+                    pose.mulPose(Axis.YP.rotationDegrees(72));
+                    pose.pushPose();
+                    pose.mulPose(Axis.YP.rotationDegrees(22));
+                    glow(BLOOM, 0, 0, 1.3F, 1.2F, 0.2F, 2);
+                    glow(BLOOM_EDGE, 0, 0, 2.5F, 0.6F, 0.24F, 0.9F);
+                    glow(TOOTH, 0.25F, 0, 3.2F, 0.2F, 0.18F, 0.8F);
+                    pose.popPose();
+                }
+                glow(YELLOW, 0, 0, 0, 0.9F, 0.6F, 0.9F);
+                pose.popPose();
+            }
+        } else if (state == WormAttacks.QUAKE) {
+            if (t < 20) {
+                rumble(o, t / 20, age);
+                warning(o, 14, t / 20, rgb, age);
+            }
+            for (float radius : WormAttacks.rings((int) t)) {
+                halo(o, radius, 1.8F, rgb, 0.75F, 0);
+                halo(o, radius - 2.5F, 0.6F, rgb, 0.35F, 0.1F);
+                int slabs = (int) (radius * 1.4F);
+                for (int i = 0; i < slabs; i++) {
+                    float a = i * Mth.TWO_PI / slabs;
+                    at(o.add(Mth.cos(a) * radius, 0, Mth.sin(a) * radius));
+                    pose.mulPose(Axis.YP.rotation(-a));
+                    pose.mulPose(Axis.ZP.rotationDegrees(-24 - i % 3 * 9));
+                    box(i % 2 == 0 ? ROCK : SAND, 0, 0.5F, 0, 1.3F, 1.4F + i % 3 * 0.3F, 2.8F);
+                    if (i % 3 == 0) thorn(0, 0.8F, 0, 0, 2.4F);
+                    pose.popPose();
+                }
+            }
+        } else if (state == WormAttacks.CAGE) {
+            Vec3 middle = marks.get(0);
+            if (t < 52) {
+                warning(middle, 9, t / 52, rgb, age);
+                float up = ease(t / 14);
+                List<Vec3> posts = WormAttacks.cage(t, middle);
+                for (int i = 0; i < posts.size(); i++) {
+                    Vec3 post = posts.get(i), next = posts.get((i + 1) % posts.size());
+                    at(post);
+                    thorn(0, -0.5F, 0, 0, 11 * up);
+                    pose.popPose();
+                    orb(post.add(0, 9 * up, 0), 1.8F, rgb, 0.8F, age * 15);
+                    for (int k = 1; k <= 3; k++) { // crackling bars between the posts
+                        streak(post.add(0, k * 2.2 * up, 0),
+                                next.add(0, (k * 2.2 + Mth.sin(age * 1.7F + i + k) * 0.7F) * up, 0), 0.5F, rgb, 0.8F * up);
+                    }
+                }
+            }
+            impact(middle, 11, t - 52, rgb);
+            shockwave(middle, 9, t - 52);
+        } else {
+            float radius = WormAttacks.burstRadius(state);
+            for (int i = 0; i < marks.size(); i++) {
+                Vec3 mark = marks.get(i);
+                float since = t - WormAttacks.burstAt(state, i);
+                if (since < -20 || since > 20) continue;
+                float p = Mth.clamp(1 + since / 20, 0, 1);
+                if (since < 0) warning(mark, radius, p, rgb, age);
+                impact(mark, radius, since, rgb);
+                if (state == WormAttacks.SKYTHORNS && since < 10) { // a fang dropping point first
+                    float high = Math.max(0, -since) * 2.8F;
+                    if (since < 0) streak(mark.add(0, high + 11, 0), mark.add(0, high + 24, 0), 2.2F, rgb, p);
+                    at(mark.add(0, high, 0));
+                    thorn(0, 13, 0, 180, 13);
+                    pose.popPose();
+                } else if (state == WormAttacks.METEORS && since < 0) {
+                    Vec3 rock = mark.add(since * 1.3, -since * 2.8, 0);
+                    for (int k = 6; k >= 1; k--) {
+                        orb(rock.add(-k * 1.2, k * 2.6, Mth.sin(age + k) * 0.4F), 7.5F - k, k > 3 ? 0x7A1606 : rgb,
+                                0.75F - k * 0.09F, age * 10 + k * 30);
+                    }
+                    at(rock);
+                    pod(3.8F, age * 25);
+                    pose.popPose();
+                } else if (state == WormAttacks.BLOOMS && since < 0) { // a flower swelling and opening
+                    at(mark);
+                    for (int layer = 0; layer < 2; layer++) {
+                        for (int k = 0; k < 7; k++) {
+                            pose.pushPose();
+                            pose.mulPose(Axis.YP.rotationDegrees(k * 51.4F + layer * 25 + age * (layer == 0 ? 3 : -3)));
+                            pose.mulPose(Axis.XP.rotationDegrees((layer == 0 ? 82 : 55) * p));
+                            float size = (layer == 0 ? 1 : 0.7F) * p;
+                            box(BLOOM, 0, 2.2F * size, 0, 2.2F * size, 4.2F * size, 0.25F);
+                            box(BLOOM_IN, 0, 2 * size, -0.16F, 1.1F * size, 3.2F * size, 0.1F);
+                            box(BLOOM_EDGE, 0, 4.6F * size, 0, 1.2F * size, size, 0.25F);
+                            pose.popPose();
+                        }
+                    }
+                    pose.popPose();
+                    orb(mark.add(0, 1.5, 0), (2 + 2.5F * p) * (1 + 0.1F * Mth.sin(age * 2)), rgb, p, age * 14);
+                } else if (state == WormAttacks.GEYSERS && since >= 0 && since < 16) {
+                    float up = ease(since / 4) * (1 - ease((since - 9) / 7));
+                    streak(mark, mark.add(0, 22 * up, 0), 5.5F * up, rgb, up);
+                    at(mark);
+                    for (int k = 0; k < 16; k++) { // acid spiralling up the column
+                        float q = (since * 0.09F + k / 16F) % 1, a = k * 2.4F + since * 0.5F;
+                        float size = (1.5F - q) * up;
+                        glow(k % 2 == 0 ? ACID : SLIME, Mth.cos(a) * (2.2F + q * 2), q * 22 * up,
+                                Mth.sin(a) * (2.2F + q * 2), size, size * 1.6F, size);
+                    }
+                    pose.popPose();
+                }
+                if (state == WormAttacks.FISSURE && i % 9 != 8 && i + 1 < marks.size() && since > -18 && since < 10) {
+                    streak(mark.add(0, 0.2, 0), marks.get(i + 1).add(0, 0.2, 0), 1.1F, rgb, 0.8F); // the split in the ground
+                }
+                if (since >= 0 && state != WormAttacks.GEYSERS) {
+                    shockwave(mark, radius, state == WormAttacks.SKYTHORNS ? since * 2 : since);
+                }
+            }
+        }
+    }
+
     // ---- attack models ----
 
     private void effects(Sandworm worm, int state, float t, float age) {
+        if (WormAttacks.is(state)) attackEffects(worm, state, t, age);
         List<Vec3> wall = worm.wall(); // thorns thrown across your path
         for (int i = 0; i < wall.size(); i++) {
             float up = ease((worm.tickCount - worm.wallBorn - Math.abs(i - 6)) / 6F);

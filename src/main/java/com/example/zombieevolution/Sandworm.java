@@ -31,6 +31,7 @@ import net.minecraft.world.effect.MobEffectInstance;
 import net.minecraft.world.effect.MobEffects;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.MobCategory;
 import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.minecraft.world.entity.monster.Monster;
@@ -78,7 +79,9 @@ public class Sandworm extends Monster {
             return TYPE;
         }
     }
-    static final float CIRCLE = 20; // the launch circle is 40 blocks across
+    static final float CIRCLE = 6; // a dive hits this far round its landing spot, plus one
+    // Aim locks this long before impact: about 25 ticks to sprint clear, and half a second to spare
+    private static final int DODGE = 35;
     private static final int DAY = 60;
     private static final double MARKER = 10; // the cutscene starts inside this circle
     private static final BlockPos OLD_ARENA = new BlockPos(0, 68, -300);
@@ -104,13 +107,19 @@ public class Sandworm extends Monster {
             SynchedEntityData.defineId(Sandworm.class, EntityDataSerializers.COMPOUND_TAG);
 
     int stateTime; // counted on both sides
+    private static final float POWER = 1.5F; // how much harder everything hits
+    private static final double KNOCKBACK = 2.4; // how much further everything throws you
+    private java.util.UUID hunted; // a cut off dive follows this player until just before take off
+    private final java.util.Map<java.util.UUID, Long> recent = new java.util.HashMap<>(); // last hit by an attack
+    private final java.util.List<Integer> queue = new java.util.ArrayList<>(); // newer attacks still to come
+    private int tier; // how many sets its lost health has unlocked
     private BlockPos home;
     private boolean fromTemple;
     private int empty, lastMove, sporeWait, cloudTime;
     private Vec3 lastSeen = Vec3.ZERO, heading = Vec3.ZERO; // how the prey has been moving
     private java.util.UUID watched;
     private int wallTime;
-    private int lurches, untilRest = 4; // dives since it last showed its head, and how many it makes first
+    private int lurches, untilRest = 2; // dives since it last showed its head, and how many it makes first
     private Vec3 cloud = Vec3.ZERO;
     private final java.util.Set<java.util.UUID> struck = new java.util.HashSet<>();
     private final java.util.List<Vec3> marks = new java.util.ArrayList<>();
@@ -544,11 +553,11 @@ public class Sandworm extends Monster {
     // {ticks of warning, ticks in the air, height of the arc, blast radius, damage}. Null for anything else
     static float[] dive(int state) {
         return switch (state) {
-            case LUNGE -> new float[] {26, 70, 62, 14, 36};
-            case LEAP -> new float[] {30, 80, 80, 18, 42};
-            case LAUNCH -> new float[] {1, 90, 100, CIRCLE + 1, 50};
-            case AMBUSH -> new float[] {80, 95, 105, CIRCLE + 1, 46};
-            case CHARGE -> new float[] {30, 75, 40, 12, 34};
+            case LUNGE -> new float[] {26, 24, 62, CIRCLE + 1, 36};
+            case LEAP -> new float[] {24, 24, 80, CIRCLE + 1, 42};
+            case LAUNCH -> new float[] {1, 36, 100, CIRCLE + 1, 50};
+            case AMBUSH -> new float[] {50, 40, 105, CIRCLE + 1, 46};
+            case CHARGE -> new float[] {24, 24, 40, CIRCLE + 1, 34};
             default -> null;
         };
     }
@@ -563,7 +572,7 @@ public class Sandworm extends Monster {
         Vec3 here = flat(position());
         Vec3 way = flat(target).subtract(here).multiply(1, 0, 1);
         way = way.length() < 1 ? ahead() : way.normalize();
-        Vec3 to = flat(clamp(state == CHARGE ? target.add(way.scale(40)) : target));
+        Vec3 to = flat(clamp(target));
         double least = state == CHARGE ? 110 : 70; // short of this the body would not fit in the arc
         Vec3 start = from;
         if (start == null) { // under the sand it can come at you from any side
@@ -571,10 +580,19 @@ public class Sandworm extends Monster {
             Vec3 side = state() == TUNNEL ? new Vec3(Math.cos(angle), 0, Math.sin(angle)) : way.scale(-1);
             start = flat(to.add(side.scale(least + random.nextInt(12))));
         }
+        hunted = null;
         entityData.set(BURIED, true);
         entityData.set(FROM, BlockPos.containing(start));
         entityData.set(GOAL, BlockPos.containing(to));
         change(state);
+        double closest = 12 * 12; // follow whoever it is aimed at
+        for (ServerPlayer player : ((ServerLevel) level()).players()) {
+            double d = player.position().distanceToSqr(target);
+            if (d < closest && player.isAlive() && !player.isSpectator() && !player.isCreative()) {
+                closest = d;
+                hunted = player.getUUID();
+            }
+        }
     }
 
     private Vec3 flat(Vec3 at) {
@@ -582,6 +600,16 @@ public class Sandworm extends Monster {
     }
 
     private void tickDive(ServerLevel level, float[] spec, int t) {
+        float length = path(from(), goal(), spec[2]).length();
+        int lock = Math.max(1, (int) (spec[0] + spec[1] * length / (length + WormPath.BODY)) - DODGE);
+        if (t == lock) { // the cue to run
+            Vec3 spot = goal();
+            level.playSound(null, spot.x, spot.y, spot.z, SoundEvents.NOTE_BLOCK_PLING.value(), SoundSource.HOSTILE, 4, 0.5F);
+        }
+        if (hunted != null && t < lock
+                && level.getPlayerByUUID(hunted) instanceof ServerPlayer quarry && quarry.isAlive()) {
+            entityData.set(GOAL, BlockPos.containing(flat(clamp(quarry.position()))));
+        }
         Vec3 a = from(), b = goal(), way = b.subtract(a);
         int warn = (int) spec[0];
         float radius = spec[3], damage = spec[4];
@@ -621,9 +649,9 @@ public class Sandworm extends Monster {
             float[] part = path.at(s - back);
             if (part[1] < Math.min(0, b.y - a.y) - 2) continue;
             Vec3 middle = a.add(forward.scale(part[0])).add(0, part[1], 0);
-            for (ServerPlayer player : level.players()) {
-                if (player.position().add(0, 1, 0).distanceToSqr(middle) < 110 && !struck.contains(player.getUUID())
-                        && player.hurt(damageSources().mobAttack(this), damage * 0.7F)) {
+            for (LivingEntity player : victims(level)) {
+                if (player.position().add(0, 1, 0).distanceToSqr(middle) < radius * radius && !struck.contains(player.getUUID())
+                        && strike(player, damage * 0.7F)) {
                     struck.add(player.getUUID());
                     fling(player, forward.scale(1.4).add(0, 0.7, 0));
                 }
@@ -702,6 +730,11 @@ public class Sandworm extends Monster {
             level.sendParticles(ParticleTypes.FLAME, getX(), getY() + 10, getZ(), 6, 6, 8, 6, 0.03);
         }
         tickWall(level);
+        if (tickCount % 10 == 0 && (state() == REST || state() == RISE || state() == SPRAY || state() == SPORES)) {
+            for (LivingEntity near : victims(level)) { // zombies crowding its neck get crushed
+                if (!(near instanceof ServerPlayer) && near.distanceToSqr(this) < 20 * 20) strike(near, 30);
+            }
+        }
         boolean angry = getHealth() < getMaxHealth() / 2;
         if (sporeWait > 0) sporeWait--;
         tickCloud(level);
@@ -735,7 +768,7 @@ public class Sandworm extends Monster {
             }
             case IDLE -> { // only a breath before it goes back under
                 face(prey);
-                if (t >= 10) change(BURROW);
+                if (t >= 4) change(BURROW);
             }
             case SPRAY -> {
                 if (t < 10) face(prey);
@@ -746,10 +779,10 @@ public class Sandworm extends Monster {
                         spores(level, position().add(ahead.scale(d)).add(0, Math.max(1, 22 - d * 0.6), 0), 8, d * 0.1);
                     }
                     if (t % 5 == 0) {
-                        for (ServerPlayer player : level.players()) {
+                        for (LivingEntity player : victims(level)) {
                             Vec3 to = player.position().subtract(position()).multiply(1, 0, 1);
                             if (to.length() < 60 && to.normalize().dot(ahead) > 0.85 && hasLineOfSight(player)
-                                    && player.hurt(damageSources().mobAttack(this), 9)) {
+                                    && strike(player, 9)) {
                                 player.addEffect(new MobEffectInstance(MobEffects.MOVEMENT_SLOWDOWN, 80, 1));
                                 player.addEffect(new MobEffectInstance(MobEffects.HUNGER, 120));
                             }
@@ -761,7 +794,7 @@ public class Sandworm extends Monster {
             case BURROW -> {
                 sand(level, position(), 15, 2);
                 if (t == 1) sound(SoundEvents.WARDEN_DIG, 3, 0.7F);
-                if (t >= 18) {
+                if (t >= 12) {
                     lurches = 0;
                     change(TUNNEL);
                 }
@@ -769,10 +802,10 @@ public class Sandworm extends Monster {
             case TUNNEL -> { // unseen for a moment, then out again
                 sand(level, position(), 12, 1.5);
                 if (t % 5 == 1) sound(SoundEvents.SAND_BREAK, 3, 0.5F);
-                if (t < (angry ? 7 : 14)) return;
+                if (t < (angry ? 3 : 7)) return;
                 if (lurches >= untilRest) {
                     lurches = 0;
-                    untilRest = 3 + random.nextInt(3);
+                    untilRest = 2 + random.nextInt(2);
                     // surfaces in your way if you are running, otherwise close by
                     double angle = random.nextDouble() * Math.PI * 2;
                     Vec3 spot = running() ? prey.position().add(heading.normalize().scale(34))
@@ -788,7 +821,7 @@ public class Sandworm extends Monster {
             case RISE -> { // the whole head comes up
                 if (t == 1) sound(SoundEvents.WARDEN_EMERGE, 4, 0.7F);
                 sand(level, position(), 25, 3);
-                if (t >= 22) {
+                if (t >= 16) {
                     mark(java.util.List.of());
                     change(REST);
                 }
@@ -805,10 +838,10 @@ public class Sandworm extends Monster {
                 }
                 if (t % 3 == 1) {
                     ring(level, goal(), CIRCLE, 80);
-                    ring(level, goal(), CIRCLE * t / 32, 40);
+                    ring(level, goal(), CIRCLE * t / 24, 40);
                 }
                 sand(level, from(), 12, 1.2);
-                if (t >= (angry ? 30 : 36)) {
+                if (t >= (angry ? 20 : 26)) {
                     setPos(from().x, from().y, from().z);
                     change(LAUNCH);
                 }
@@ -822,13 +855,13 @@ public class Sandworm extends Monster {
                     float sweep = tailAngle(t);
                     double world = Math.toRadians(sweep - getYRot());
                     sand(level, position().add(Math.sin(world) * 30, 0, Math.cos(world) * 30), 60, 2.5);
-                    for (ServerPlayer player : level.players()) {
+                    for (LivingEntity player : victims(level)) {
                         Vec3 to = player.position().subtract(position());
                         float angle = (float) Math.toDegrees(Math.atan2(to.x, to.z)) + getYRot();
                         if (Math.hypot(to.x, to.z) < 48 && to.y < 1.0 && to.y > -3
                                 && Math.abs(net.minecraft.util.Mth.wrapDegrees(angle - sweep)) < 14
                                 && !struck.contains(player.getUUID())
-                                && player.hurt(damageSources().mobAttack(this), 28)) {
+                                && strike(player, 28)) {
                             struck.add(player.getUUID());
                             fling(player, to.multiply(1, 0, 1).normalize().scale(1.5).add(0, 0.5, 0));
                         }
@@ -865,9 +898,9 @@ public class Sandworm extends Monster {
                     if (t >= 20 && t < 30) vines(level, mark.add(0, (t - 20) * 0.25, 0), 30, 0.8);
                 }
                 if (t == 20) {
-                    for (ServerPlayer player : level.players()) {
+                    for (LivingEntity player : victims(level)) {
                         if (marks.stream().anyMatch(m -> m.distanceToSqr(player.position()) < 30)
-                                && player.hurt(damageSources().mobAttack(this), 18)) {
+                                && strike(player, 18)) {
                             player.addEffect(new MobEffectInstance(MobEffects.MOVEMENT_SLOWDOWN, 60, 5));
                         }
                     }
@@ -897,9 +930,9 @@ public class Sandworm extends Monster {
                         spores(level, mark.add(0, 1, 0), 60, 1.5);
                         level.sendParticles(ParticleTypes.EXPLOSION, mark.x, mark.y + 0.5, mark.z, 1, 0, 0, 0, 0);
                     }
-                    for (ServerPlayer player : level.players()) {
+                    for (LivingEntity player : victims(level)) {
                         if (marks.stream().anyMatch(m -> m.distanceToSqr(player.position()) < 36)
-                                && player.hurt(damageSources().mobAttack(this), 22)) {
+                                && strike(player, 22)) {
                             player.addEffect(new MobEffectInstance(MobEffects.POISON, 80));
                         }
                     }
@@ -907,7 +940,9 @@ public class Sandworm extends Monster {
                 }
                 if (t >= 40) change(IDLE);
             }
-            default -> { }
+            default -> {
+                if (WormAttacks.is(state())) tickAttack(level, prey, t);
+            }
         }
     }
 
@@ -959,8 +994,7 @@ public class Sandworm extends Monster {
             entityData.set(BURIED, true);
             change(MARK);
         } else {
-            boolean lead = tracked && running() && random.nextInt(3) != 0;
-            startDive(move, lead ? predict(prey, dive(move)[0] + dive(move)[1] / 2) : prey.position());
+            startDive(move, prey.position());
         }
     }
 
@@ -976,8 +1010,9 @@ public class Sandworm extends Monster {
         wallTime = 140;
         prey.displayClientMessage(Component.literal("The Bloom Worm is cutting you off!"), true);
         sound(SoundEvents.ROOTS_BREAK, 5, 0.5F);
-        Vec3 goal = middle.add(way.scale(14));
+        Vec3 goal = prey.position();
         startDive(LEAP, goal, flat(goal.add(way.scale(80))));
+        hunted = prey.getUUID();
     }
 
     private void tickWall(ServerLevel level) {
@@ -988,12 +1023,11 @@ public class Sandworm extends Monster {
         }
         if (wallTime > 132) return; // still rising
         java.util.List<Vec3> wall = wall();
-        for (ServerPlayer player : level.players()) {
-            if (player.isSpectator() || player.isCreative()) continue;
+        for (LivingEntity player : victims(level)) {
             for (Vec3 at : wall) {
                 Vec3 off = player.position().subtract(at);
                 if (Math.hypot(off.x, off.z) < 2.4 && off.y > -2 && off.y < 9) {
-                    if (player.hurt(damageSources().mobAttack(this), 8)) {
+                    if (strike(player, 8)) {
                         Vec3 back = off.multiply(1, 0, 1);
                         fling(player, (back.length() < 0.1 ? ahead() : back.normalize()).scale(1.1).add(0, 0.4, 0));
                     }
@@ -1032,19 +1066,146 @@ public class Sandworm extends Monster {
                 for (int y = 0; y < 7; y += 2) sand(level, mark.add(0, y, 0), 40, 1);
             }
             sound(SoundEvents.GENERIC_EXPLODE.value(), 3, 0.8F);
-            for (ServerPlayer player : level.players()) {
-                if (!player.isCreative() && !player.isSpectator()
-                        && at.stream().anyMatch(m -> m.distanceToSqr(player.position()) < 20)
-                        && player.hurt(damageSources().mobAttack(this), 10)) {
+            for (LivingEntity player : victims(level)) {
+                if (at.stream().anyMatch(m -> m.distanceToSqr(player.position()) < 20)
+                        && strike(player, 10)) {
                     fling(player, new Vec3(0, 1.35, 0));
                 }
             }
         }
-        if (t >= (angry ? 3 : 4) * THROW + 4) { // one last attack from up here, then under again
-            int[] options = distanceTo(prey) < 45 ? new int[] {TAIL, SNARE, SPRAY} : new int[] {SPRAY, MORTAR, SNARE};
-            change(getHealth() < getMaxHealth() * 0.4F && sporeWait <= 0 ? SPORES
-                    : options[random.nextInt(options.length)]);
+        if (t >= (angry ? 1 : 2) * THROW + 4) { // one last attack from up here, then under again
+            if (getHealth() < getMaxHealth() * 0.4F && sporeWait <= 0) {
+                change(SPORES);
+            } else if (random.nextInt(5) == 0) { // now and then one of the old ones
+                int[] old = distanceTo(prey) < 45 ? new int[] {TAIL, SNARE, SPRAY} : new int[] {SPRAY, MORTAR, SNARE};
+                change(old[random.nextInt(old.length)]);
+            } else {
+                startAttack(level, prey, nextAttack());
+            }
         }
+    }
+
+    // Works through everything it knows before repeating; a newly unlocked set comes first
+    private int nextAttack() {
+        float health = getHealth() / getMaxHealth();
+        int now = health < 0.3F ? 3 : health < 0.55F ? 2 : health < 0.8F ? 1 : 0;
+        if (now > tier) {
+            tier = now;
+            queue.clear();
+            int first = WormAttacks.FISSURE + (now - 1) * 3;
+            for (int i = 0; i < 3; i++) queue.add(first + i);
+        }
+        if (queue.isEmpty()) {
+            for (int id = WormAttacks.TAILSLAM; id < WormAttacks.FISSURE + tier * 3; id++) queue.add(id);
+            java.util.Collections.shuffle(queue);
+        }
+        return queue.remove(0);
+    }
+
+    private void startAttack(ServerLevel level, ServerPlayer prey, int attack) {
+        face(prey);
+        marks.clear();
+        recent.clear();
+        Vec3 at = flat(clamp(prey.position())), here = position();
+        switch (attack) {
+            case WormAttacks.FISSURE -> {
+                double aim = Math.atan2(at.z - here.z, at.x - here.x);
+                for (int line = -2; line <= 2; line++) {
+                    for (int i = 0; i < 9; i++) {
+                        double a = aim + line * 0.38, far = 10 + i * 5;
+                        marks.add(flat(here.add(Math.cos(a) * far, 0, Math.sin(a) * far)));
+                    }
+                }
+            }
+            case WormAttacks.SKYTHORNS, WormAttacks.BLOOMS, WormAttacks.METEORS -> {
+                int count = attack == WormAttacks.SKYTHORNS ? 20 : attack == WormAttacks.BLOOMS ? 14 : 14;
+                for (int i = 0; i < count; i++) {
+                    Vec3 spot = i % 5 == 0 ? predict(prey, i * 2)
+                            : at.add(random.nextInt(33) - 16, 0, random.nextInt(33) - 16);
+                    marks.add(flat(clamp(spot)));
+                }
+            }
+            case WormAttacks.SPIRAL -> {
+                for (int i = 0; i < 48; i++) {
+                    double a = i * 0.5, far = 9 + i * 1.1;
+                    marks.add(flat(here.add(Math.cos(a) * far, 0, Math.sin(a) * far)));
+                }
+            }
+            case WormAttacks.TAILSLAM -> {
+                marks.add(at);
+                marks.add(flat(clamp(predict(prey, 40))));
+            }
+            default -> marks.add(at); // the geysers add more as they follow you
+        }
+        mark(marks);
+        change(attack);
+        for (ServerPlayer player : level.players()) {
+            if (player.distanceToSqr(this) < 128 * 128) {
+                player.displayClientMessage(Component.literal("\u00a76" + WormAttacks.name(attack)), true);
+            }
+        }
+        sound(SoundEvents.RAVAGER_ROAR, 5, 0.6F);
+    }
+
+    private void tickAttack(ServerLevel level, ServerPlayer prey, int t) {
+        int attack = state();
+        if (attack == WormAttacks.GEYSERS && prey != null && t % 9 == 0 && marks.size() < 8) {
+            marks.add(flat(clamp(marks.size() % 2 == 0 ? prey.position() : predict(prey, 18))));
+            mark(marks);
+        }
+        var targets = victims(level);
+        for (WormAttacks.Hit hit : WormAttacks.hits(attack, t, position(), marks)) {
+            for (LivingEntity victim : targets) {
+                Vec3 middle = victim.position().add(0, 1, 0);
+                Long last = recent.get(victim.getUUID());
+                if (middle.distanceTo(hit.at()) > hit.radius() + 0.5 || last != null && t - last < 14) continue;
+                if (strike(victim, hit.damage())) {
+                    recent.put(victim.getUUID(), (long) t);
+                    Vec3 away = middle.subtract(hit.at()).multiply(1, 0, 1).normalize();
+                    fling(victim, away.scale(1.1).add(0, hit.lift(), 0));
+                }
+            }
+        }
+        if (attack == WormAttacks.QUAKE) {
+            for (float radius : WormAttacks.rings(t)) {
+                for (LivingEntity victim : targets) {
+                    Vec3 off = victim.position().subtract(position());
+                    if (victim.onGround() && Math.abs(Math.hypot(off.x, off.z) - radius) < 1.6 && Math.abs(off.y) < 8
+                            && strike(victim, 22)) {
+                        fling(victim, new Vec3(0, 0.9, 0));
+                    }
+                }
+            }
+            if (t >= 20 && (t - 20) % 17 == 0 && t <= 71) sound(SoundEvents.GENERIC_EXPLODE.value(), 4, 0.4F);
+        }
+        for (int i = 0; i < marks.size(); i++) {
+            if (!WormAttacks.body(attack) && attack != WormAttacks.QUAKE && attack != WormAttacks.PETALS
+                    && t == WormAttacks.burstAt(attack, i)) {
+                sand(level, marks.get(i), 40, 1.5);
+                if (i % 3 == 0) level.playSound(null, marks.get(i).x, marks.get(i).y, marks.get(i).z,
+                        SoundEvents.GENERIC_EXPLODE.value(), SoundSource.HOSTILE, 2, 1.1F);
+            }
+        }
+        if (WormAttacks.body(attack) && (t == 28 || t == 45 || t == 62)) sound(SoundEvents.WARDEN_ATTACK_IMPACT, 5, 0.5F);
+        if (t >= WormAttacks.length(attack)) change(IDLE);
+    }
+
+    // Survival players and ordinary zombies: whatever it can hurt
+    private java.util.List<LivingEntity> victims(ServerLevel level) {
+        java.util.List<LivingEntity> found = new java.util.ArrayList<>();
+        for (ServerPlayer player : level.players()) {
+            if (player.isAlive() && !player.isSpectator() && !player.isCreative()) found.add(player);
+        }
+        found.addAll(level.getEntitiesOfClass(net.minecraft.world.entity.monster.Zombie.class,
+                getBoundingBox().inflate(130, 60, 130), z -> z.isAlive() && !ZombieBoss.isBoss(z)
+                        && !(z instanceof net.minecraft.world.entity.monster.ZombifiedPiglin)));
+        return found;
+    }
+
+    private boolean strike(LivingEntity victim, float damage) {
+        if (!victim.hurt(damageSources().mobAttack(this), damage * POWER)) return false;
+        fling(victim, new Vec3(0, 0.4, 0)); // everything shoves; some attacks then aim their own
+        return true;
     }
 
     static float tailAngle(float t) {
@@ -1068,17 +1229,21 @@ public class Sandworm extends Monster {
         sand(level, at, 300, radius / 2);
         level.sendParticles(ParticleTypes.EXPLOSION_EMITTER, at.x, at.y + 1, at.z, 1, 0, 0, 0, 0);
         sound(SoundEvents.GENERIC_EXPLODE.value(), 4, 0.5F);
-        for (ServerPlayer player : level.players()) {
+        for (LivingEntity player : victims(level)) {
             Vec3 to = player.position().subtract(at);
             if (Math.hypot(to.x, to.z) < radius && Math.abs(to.y) < 10
-                    && player.hurt(damageSources().mobAttack(this), damage)) {
+                    && strike(player, damage)) {
                 fling(player, to.multiply(1, 0, 1).normalize().scale(0.8).add(0, lift, 0));
             }
         }
     }
 
-    private void fling(ServerPlayer player, Vec3 push) {
-        player.setDeltaMovement(push);
+    private void fling(LivingEntity player, Vec3 push) {
+        if (push.horizontalDistance() < 0.1) { // straight up becomes up and away
+            Vec3 away = player.position().subtract(position()).multiply(1, 0, 1).normalize().scale(0.8);
+            push = push.add(away);
+        }
+        player.setDeltaMovement(push.x * KNOCKBACK, Math.min(push.y * 1.4, 1.5), push.z * KNOCKBACK);
         player.hurtMarked = true;
     }
 
@@ -1150,6 +1315,7 @@ public class Sandworm extends Monster {
     public boolean isInvulnerableTo(DamageSource source) {
         if (source.is(DamageTypeTags.BYPASSES_INVULNERABILITY)) return super.isInvulnerableTo(source);
         return (entityData.get(BURIED) && dive(state()) != null && stateTime < dive(state())[0])
+                || WormAttacks.body(state()) // its body is all over the place, not where its hitbox is
                 || state() == TUNNEL || state() == MARK || state() == EMERGE || state() == CINEMA || source.is(DamageTypes.IN_WALL)
                 || source.is(DamageTypes.FALL) || source.is(DamageTypes.DROWN) || super.isInvulnerableTo(source);
     }
