@@ -29,7 +29,7 @@ class CutscenePreview {
                     .then(node("end", ZombieDeath.END + 10, CutscenePreview::titanEnd)));
             command.then(Commands.literal("bloomworm")
                     .then(node("start", Sandworm.SCENE_END, Sandworm::previewIntro))
-                    .then(node("end", 360, WormGut::watch)));
+                    .then(node("end", 680, WormGut::watch)));
             e.getDispatcher().register(command);
         });
     }
@@ -40,7 +40,7 @@ class CutscenePreview {
             ServerPlayer player = c.getSource().getPlayerOrException();
             long now = player.server.overworld().getGameTime();
             long until = busy.getOrDefault(player.getUUID(), 0L);
-            if (until > now && until - now <= 400) { // the limit covers a switch of world
+            if (until > now && until - now <= 700) { // the limit covers a switch of world
                 c.getSource().sendFailure(Component.literal("A cutscene is already playing"));
                 return 0;
             }

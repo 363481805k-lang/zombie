@@ -22,8 +22,12 @@ class WormGutClient {
     private static ArmorStand camera;
     private static RemotePlayer actor; // stands in for you: your own body is not drawn from outside
     private static CameraType oldView;
-    private static Vec3 start, worm = Vec3.ZERO;
+    private static Vec3 start, worm = Vec3.ZERO, stomach = Vec3.ZERO;
     private static boolean listening;
+
+    static boolean filming() {
+        return scene != null;
+    }
 
     static void start(WormGut.Scene next) {
         if (!listening) {
@@ -64,7 +68,12 @@ class WormGutClient {
     private static void tick(ClientTickEvent.Post event) {
         Minecraft mc = Minecraft.getInstance();
         if (scene == null || mc.isPaused()) return;
-        if (mc.level == null || mc.player == null || !mc.player.isAlive() || ++time > scene.length()) {
+        // The swallow holds on black until the fall arrives, and the fall lasts until you can move again,
+        // so the HUD never flickers back while you are being taken inside
+        boolean done = ++time > scene.length() && (scene.kind() == WormGut.BURNING
+                || time > scene.length() + 100 // in case the next step never arrives
+                || scene.kind() == WormGut.FALL && mc.player != null && !mc.player.isPassenger());
+        if (mc.level == null || mc.player == null || !mc.player.isAlive() || done) {
             stop();
             return;
         }
@@ -82,33 +91,52 @@ class WormGutClient {
         Vec3 side = new Vec3(-away.z, 0, away.x);
         if (scene.kind() == WormGut.EATEN) {
             // lifted off your feet and into its mouth
-            double p = smooth((time - 8) / 20.0);
+            double p = smooth((time - 35) / 40.0);
             Vec3 at = start.lerp(worm.add(0, 14, 0), p * p).add(0, Math.sin(p * Math.PI) * 4, 0);
             body(at, away.scale(-1), p > 0);
-            aim(start.add(away.scale(9 - 2 * p)).add(side.scale(6)).add(0, 2 + 3 * p, 0),
-                    at.lerp(worm.add(0, 10, 0), 0.35), time == 0, p * 0.25);
-        } else if (scene.kind() == WormGut.FALL) {
-            body(you, new Vec3(1, 0, 0), time < 40);
-            Vec3 blade = new Vec3(mid.x + 2.35, Math.max(you.y + 1, mid.y + 8), mid.z);
-            if (time < 20) { // looking down the throat after you
-                aim(new Vec3(mid.x - 1.4, you.y + 3.5, mid.z), you.add(0, 0.5, 0), time == 0, 0.12);
-            } else if (time < 40) { // the stab
-                aim(new Vec3(mid.x - 0.4, you.y + 1.8, mid.z + 1.7), blade, time == 20, 0.2);
-                if (time < 27) actor.swing(net.minecraft.world.InteractionHand.MAIN_HAND);
-            } else if (time < 62) { // from the stomach floor, watching you slide down
-                aim(mid.add(-1.5, 1.6, 1), you.add(0, 1, 0), time == 40, 0.05);
-            } else if (time < 76) { // the sword, left behind in its flesh
-                double p = smooth((time - 62) / 14.0);
-                aim(new Vec3(mid.x - 0.5 + p, blade.y - 3.5 + p, mid.z + 0.8), blade, time == 62, 0);
-            } else { // touching down
-                aim(mid.add(-1.8, 2.5, -1), you.add(0, 1, 0), time == 76, 0);
+            if (time < 30) { // close on your face as the ground starts to shake
+                aim(start.subtract(away.scale(3.5 - time * 0.04)).add(side.scale(1.5)).add(0, 1.4, 0),
+                        start.add(0, 1.6, 0), time == 0, time * 0.006);
+            } else {
+                aim(start.add(away.scale(9 - 2 * p)).add(side.scale(6)).add(0, 2 + 3 * p, 0),
+                        at.lerp(worm.add(0, 10, 0), 0.35), time == 30, p * 0.25);
             }
+        } else if (scene.kind() == WormGut.FALL) {
+            stomach = mid;
+            body(you, new Vec3(1, 0, 0), time < 75);
+            Vec3 blade = new Vec3(mid.x + 2.35, Math.max(you.y + 1, mid.y + 8), mid.z);
+            if (time < 40) { // looking down the throat after you
+                aim(new Vec3(mid.x - 1.4, you.y + 3.5, mid.z), you.add(0, 0.5, 0), time == 0, 0.12);
+            } else if (time < 75) { // the stab
+                aim(new Vec3(mid.x - 0.4, you.y + 1.8, mid.z + 1.7), blade, time == 40, 0.2);
+                if (time < 54) actor.swing(net.minecraft.world.InteractionHand.MAIN_HAND);
+            } else if (time < 115) { // from the stomach floor, watching you slide down
+                aim(mid.add(-1.5, 1.6, 1), you.add(0, 1, 0), time == 75, 0.05);
+            } else if (time < 145) { // the sword, left behind in its flesh
+                double p = smooth((time - 115) / 30.0);
+                aim(new Vec3(mid.x - 0.5 + p, blade.y - 3.5 + p, mid.z + 0.8), blade, time == 115, 0);
+            } else { // touching down
+                aim(mid.add(-1.8, 2.5, -1), you.add(0, 1, 0), time == 145, 0);
+            }
+        } else if (scene.kind() == WormGut.CORE) { // the camera creeps round the core as it catches
+            Vec3 core = Vec3.atBottomCenterOf(scene.base());
+            Vec3 in = stomach.subtract(core).multiply(1, 0, 1);
+            in = in.length() < 1 ? new Vec3(0, 0, 1) : in.normalize();
+            Vec3 across = new Vec3(-in.z, 0, in.x);
+            double p = smooth(time / (double) scene.length());
+            body(core.add(in.scale(3)).add(across.scale(2.5)), in.scale(-1), false);
+            aim(core.add(in.scale(5.8 - 1.5 * p)).add(across.scale(2.5 * (0.5 - p))).add(0, 1.5 + 2 * p, 0),
+                    core.add(0, 2.3, 0), time == 0, time > 55 ? 0.15 : 0.03);
         } else { // it burns, and the camera circles while it goes down
             body(start, away.scale(-1), false);
-            double turn = Math.atan2(away.z, away.x) + time * 0.018;
-            double far = 22 + time * 0.12;
-            aim(worm.add(Math.cos(turn) * far, 9 + time * 0.08, Math.sin(turn) * far),
-                    worm.add(0, 8, 0), time == 0, time < 70 ? 0.15 : 0);
+            double turn = Math.atan2(away.z, away.x) + time * 0.012;
+            if (time >= 70 && time < 100) { // from the sand, looking up at it writhing
+                aim(worm.add(Math.cos(turn) * 13, 2, Math.sin(turn) * 13), worm.add(0, 10, 0), time == 70, 0.25);
+            } else {
+                double far = 22 + time * 0.06;
+                aim(worm.add(Math.cos(turn) * far, 9 + time * 0.04, Math.sin(turn) * far),
+                        worm.add(0, time < 100 ? 8 : 2, 0), time == 0 || time == 100, time < 140 ? 0.15 : 0);
+            }
         }
     }
 
@@ -162,9 +190,9 @@ class WormGutClient {
         double dark = scene.kind() == WormGut.EATEN ? smooth((now - end + 8) / 8)
                 : Math.max(1 - smooth(now / 8), scene.kind() == WormGut.BURNING ? smooth((now - end + 10) / 10) : 0);
         if (dark > 0) g.fill(0, 0, w, h, (int) (255 * Math.min(1, dark)) << 24);
-        String title = scene.kind() == WormGut.EATEN ? (now > 16 ? "\u00a74SWALLOWED" : null)
-                : scene.kind() == WormGut.FALL ? (now > 76 ? "\u00a76FIND THE CORE" : null)
-                : now > 60 ? "\u00a76THE BLOOM WORM BURNS" : null;
+        String title = scene.kind() == WormGut.EATEN ? (now > 60 ? "\u00a74SWALLOWED" : null)
+                : scene.kind() == WormGut.FALL ? (now > 145 ? "\u00a76FIND THE CORE" : null)
+                : scene.kind() == WormGut.BURNING && now > 130 ? "\u00a76THE BLOOM WORM FALLS" : null;
         if (title != null) {
             g.pose().pushPose();
             g.pose().translate(w / 2F, h * 0.72F, 0);

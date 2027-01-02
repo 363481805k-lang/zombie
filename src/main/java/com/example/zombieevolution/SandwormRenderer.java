@@ -89,6 +89,7 @@ class SandwormRenderer extends EntityRenderer<Sandworm> {
     public void render(Sandworm worm, float yaw, float partial, PoseStack poseStack, MultiBufferSource buffers,
             int packedLight) {
         int state = worm.state();
+        if (worm.isInvisible()) return; // burnt up: only its remains are left
         if (worm.show < 0 && state == Sandworm.CINEMA) return;
         pose = poseStack;
         buffer = buffers;

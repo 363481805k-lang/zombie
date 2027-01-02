@@ -178,7 +178,7 @@ public class Sandworm extends Monster {
     static void register(IEventBus modBus) {
         TYPES.register(modBus);
         modBus.addListener((EntityAttributeCreationEvent event) -> event.put(TYPE.get(), Monster.createMonsterAttributes()
-                .add(Attributes.MAX_HEALTH, 800).add(Attributes.ARMOR, 14).add(Attributes.ARMOR_TOUGHNESS, 8)
+                .add(Attributes.MAX_HEALTH, 350).add(Attributes.ARMOR, 14).add(Attributes.ARMOR_TOUGHNESS, 8)
                 .add(Attributes.KNOCKBACK_RESISTANCE, 1).add(Attributes.FOLLOW_RANGE, 64).build()));
         NeoForge.EVENT_BUS.addListener(Sandworm::watchMarker);
         NeoForge.EVENT_BUS.addListener(Sandworm::recover);
@@ -210,16 +210,6 @@ public class Sandworm extends Monster {
         NeoForge.EVENT_BUS.addListener((LivingIncomingDamageEvent event) -> {
             Long until = safe.get(event.getEntity().getUUID()); // nothing hurts you while you watch
             if (until != null && event.getEntity().level().getGameTime() < until) event.setCanceled(true);
-        });
-        // swords and arrows cut deep. Raised before armour, and before the half health limit is applied
-        NeoForge.EVENT_BUS.addListener((LivingIncomingDamageEvent event) -> {
-            if (!(event.getEntity() instanceof Sandworm)) return;
-            var by = event.getSource().getDirectEntity();
-            boolean sword = by instanceof net.minecraft.world.entity.player.Player player
-                    && player.getMainHandItem().is(net.minecraft.tags.ItemTags.SWORDS);
-            boolean arrow = by instanceof net.minecraft.world.entity.projectile.AbstractArrow
-                    && !(by instanceof net.minecraft.world.entity.projectile.ThrownTrident);
-            if (sword || arrow) event.setAmount(event.getAmount() * 4);
         });
         NeoForge.EVENT_BUS.addListener(Sandworm::commands);
     }
@@ -1735,6 +1725,8 @@ public class Sandworm extends Monster {
         setInvulnerable(false);
         setHealth(0);
         die(player == null ? damageSources().onFire() : damageSources().playerAttack(player));
+        if (home != null) ground();
+        remove(RemovalReason.KILLED); // the remains are already lying on the sand
     }
 
     // Despawned without dying (peaceful, or everyone left): the temple can call it again

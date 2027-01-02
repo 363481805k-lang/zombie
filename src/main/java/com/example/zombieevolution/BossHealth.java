@@ -43,7 +43,7 @@ class BossHealth {
     }
 
     private static int normal(String name) {
-        return name.equals(WORM) ? 800 : 1000;
+        return name.equals(WORM) ? 350 : 1000;
     }
 
     private static String which(Entity entity) {
@@ -93,7 +93,9 @@ class BossHealth {
         if (name == null) return;
         Settings saved = settings(level.getServer());
         if (saved.values.contains(name)) apply(boss, saved.values.getInt(name));
-        else if (boss.getPersistentData().contains(WANTED)) apply(boss, normal(name)); // was reset while unloaded
+        else if (name.equals(WORM) || boss.getPersistentData().contains(WANTED)) {
+            apply(boss, normal(name)); // worms from older versions, or reset while unloaded
+        }
     }
 
     // above 1024, the boss takes less damage from each hit instead
