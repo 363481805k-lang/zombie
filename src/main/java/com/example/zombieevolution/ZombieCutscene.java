@@ -73,6 +73,10 @@ public class ZombieCutscene {
         });
     }
 
+    static boolean busy() {
+        return boss != null;
+    }
+
     static boolean running(Zombie zombie) {
         return boss == zombie;
     }
@@ -200,7 +204,8 @@ public class ZombieCutscene {
                 ? System.nanoTime() - started >= LUNGE * 50_000_000L : time >= LUNGE;
         if (drop) {
             finish(boss);
-            if (here) lunge(level, player);
+            if (boss.getPersistentData().getBoolean(CutscenePreview.TAG)) boss.discard();
+            else if (here) lunge(level, player);
             boss = null;
             viewers.clear();
         }

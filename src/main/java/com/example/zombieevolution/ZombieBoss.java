@@ -133,6 +133,7 @@ public class ZombieBoss {
     // Dead or discarded (not merely unloaded) ends the spawn lock
     private void onLeave(net.neoforged.neoforge.event.entity.EntityLeaveLevelEvent event) {
         var reason = event.getEntity().getRemovalReason();
+        if (event.getEntity().getPersistentData().getBoolean(CutscenePreview.TAG)) return; // not a real Titan
         if (event.getLevel() instanceof ServerLevel level && isBoss(event.getEntity())
                 && reason != null && reason.shouldDestroy()) {
             setAlive(level, false);
@@ -300,6 +301,10 @@ public class ZombieBoss {
         if (isBoss(zombie)) {
             // Nothing else keeps it alight, not even the arena's fires
             if (zombie.isOnFire() && zombie.level().getGameTime() >= data.getLong(BURN_UNTIL)) zombie.clearFire();
+            if (data.getBoolean(CutscenePreview.TAG)) { // only here to be filmed
+                if (!ZombieCutscene.running(zombie) && !data.contains(ZombieDeath.DYING)) zombie.discard();
+                return;
+            }
             if (ZombieCutscene.interrupted(zombie)) ZombieCutscene.finish(zombie); // game closed mid-scene
             if (zombie.tickCount % 20 == 0) zombie.setCustomName(Component.literal("The OverGrowth")); // older saves
             if (zombie.tickCount % 20 == 0) { // Titans saved by an older version grow to the new size
@@ -640,7 +645,7 @@ public class ZombieBoss {
         return column.above(y);
     }
 
-    private Zombie createBoss(ServerLevel level) {
+    static Zombie createBoss(ServerLevel level) {
         Zombie boss = EntityType.ZOMBIE.create(level);
         if (boss == null) return null;
         boss.getPersistentData().putBoolean(TAG, true);

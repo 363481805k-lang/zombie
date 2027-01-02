@@ -59,6 +59,8 @@ public class ZombieEvolution {
         NeoForge.EVENT_BUS.addListener(this::onClimb);
         new ZombieBoss();
         BossHealth.register();
+        WormGut.register();
+        CutscenePreview.register();
         new ZombieStages();
         new ZombiePetalSpread(modBus);
         ZombieDeath.register(modBus);

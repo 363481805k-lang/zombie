@@ -151,6 +151,9 @@ public class Sandworm extends Monster {
     private BlockPos home;
     private boolean fromTemple;
     private int empty, lastMove, sporeWait, cloudTime;
+    private WormGut gut; // it has swallowed its killer
+    private boolean burned;
+    private int previewLeft; // /cutscene bloomworm start: ticks until this stand-in vanishes
     private int frenzy; // ticks of frenzy left, after you get out of its mouth
     private static final EntityDataAccessor<Boolean> FRENZIED =
             SynchedEntityData.defineId(Sandworm.class, net.minecraft.network.syncher.EntityDataSerializers.BOOLEAN);
@@ -169,7 +172,7 @@ public class Sandworm extends Monster {
         setNoGravity(true);
         noPhysics = true; // it goes through the ground, and is far too big to collide block by block
         level.increaseMaxEntityRadius(14); // or hits on the edges of something this wide are missed
-        xpReward = 500;
+        xpReward = 0; // it leaves nothing behind
     }
 
     static void register(IEventBus modBus) {
@@ -191,16 +194,10 @@ public class Sandworm extends Monster {
                 Intro.TYPE, Intro.CODEC, (payload, context) -> SandwormIntro.start(payload)));
         modBus.addListener((RegisterPayloadHandlersEvent event) -> event.registrar("1").playToClient(
                 Finale.TYPE, Finale.CODEC, (payload, context) -> WormFinaleClient.start(payload)));
+        modBus.addListener((RegisterPayloadHandlersEvent event) -> event.registrar("1").playToClient(
+                WormGut.Scene.TYPE, WormGut.Scene.CODEC, (payload, context) -> WormGutClient.start(payload)));
         modBus.addListener((RegisterPayloadHandlersEvent event) -> event.registrar("1").playToServer(
                 Mash.TYPE, Mash.CODEC, (payload, context) -> mashed.add(context.player().getUUID())));
-        // one big hit cannot skip the finale: damage stops at half health
-        NeoForge.EVENT_BUS.addListener((net.neoforged.neoforge.event.entity.living.LivingDamageEvent.Pre event) -> {
-            if (event.getEntity() instanceof Sandworm worm && worm.finale == 0
-                    && !event.getSource().is(DamageTypeTags.BYPASSES_INVULNERABILITY)) {
-                event.setNewDamage(Math.min(event.getNewDamage(),
-                        Math.max(0, worm.getHealth() - worm.getMaxHealth() / 2)));
-            }
-        });
         NeoForge.EVENT_BUS.addListener((net.neoforged.neoforge.event.entity.living.LivingDamageEvent.Pre event) -> {
             if (event.getEntity() instanceof Sandworm worm && worm.enraged()
                     && !event.getSource().is(DamageTypeTags.BYPASSES_INVULNERABILITY)) {
@@ -532,6 +529,23 @@ public class Sandworm extends Monster {
         return level.addFreshEntity(worm) ? worm : null;
     }
 
+    static boolean previewIntro(ServerPlayer player) {
+        ServerLevel level = player.serverLevel();
+        BlockPos ahead = BlockPos.containing(player.position()
+                .add(Vec3.directionFromRotation(0, player.getYRot()).scale(30)));
+        Sandworm worm = spawn(level, ahead, false);
+        if (worm == null) return false;
+        worm.previewLeft = SCENE_END - 1;
+        worm.setInvulnerable(true);
+        worm.victim = player.getUUID();
+        worm.change(CINEMA);
+        player.stopRiding();
+        safe.put(player.getUUID(), level.getGameTime() + SCENE_END);
+        PacketDistributor.sendToPlayer(player, new Intro(ahead, player.getX(), player.getY(), player.getZ(),
+                java.util.List.of(player.getId())));
+        return true;
+    }
+
     private static void commands(RegisterCommandsEvent event) {
         for (String name : new String[] {"bloomworm", "sandworm"}) {
             event.getDispatcher().register(Commands.literal(name).requires(source -> source.hasPermission(2))
@@ -793,10 +807,28 @@ public class Sandworm extends Monster {
         ServerLevel level = (ServerLevel) level();
         if (home == null) home = blockPosition();
         bar.setProgress(getHealth() / getMaxHealth());
-        if (finale == 0 && isAlive() && getHealth() <= getMaxHealth() / 2) startFinale(level);
-        if (finale != 0 && finale != 5) { // 5: escaped, and the fight is back on
-            tickFinale(level);
+        if (previewLeft > 0) {
+            bar.setVisible(false);
+            if (--previewLeft == 0) discard();
             return;
+        }
+        if (gut != null) {
+            gut.tick(this);
+            if (gut != null && gut.over) {
+                if (gut.preview) discard(); // it was only there for /cutscene
+                gut = null;
+            }
+            return;
+        }
+        // half health (or a world saved during the old cutscene): the music changes and it goes wild
+        if (finale != 5 && isAlive() && (finale != 0 || getHealth() <= getMaxHealth() / 2)) {
+            finale = 5;
+            frenzy = 20 * 45;
+            pile = blockPosition(); // where the theme is sent from
+            bar.setVisible(true);
+            if (state() == CINEMA) change(EMERGE);
+            sound(SoundEvents.ENDER_DRAGON_GROWL, 5, 0.5F);
+            playOblivion(level);
         }
 
         ServerPlayer prey = null;
@@ -1488,6 +1520,7 @@ public class Sandworm extends Monster {
         }
         if (!mashed.isEmpty()) { // someone got away: it is furious
             frenzy = 20 * 45;
+            pile = blockPosition(); // where the theme is sent from
             sound(SoundEvents.ENDER_DRAGON_GROWL, 5, 0.5F);
             for (ServerPlayer player : level.players()) {
                 if (player.distanceToSqr(Vec3.atCenterOf(pile)) < 128 * 128) {
@@ -1547,6 +1580,37 @@ public class Sandworm extends Monster {
         data.remove("bloomLost");
     }
 
+    // Which turn of the spiral a block is on: 0 is the ridge, 2 the deep scrape
+    private static int turn(int x, int y, int z) {
+        return Math.floorMod(y + (int) Math.floor(Math.atan2(z, x) / (Math.PI * 2) * 5), 5);
+    }
+
+    // How far out the pit reaches here: a ridge spirals down the wall, and the bottom is rounded
+    private static double bite(int x, int y, int z) {
+        double round = y <= 18 ? 12.4 : 12.4 * Math.sqrt(1 - Math.pow((y - 18) / 8.0, 2));
+        return turn(x, y, z) == 0 ? round - 1.3 : round;
+    }
+
+    // Lines the wall and floor so it looks ground out by rings of teeth. Player builds are left alone
+    private void toothMarks(ServerLevel level) {
+        for (int y = 1; y <= 25; y++) {
+            for (int x = -14; x <= 14; x++) {
+                for (int z = -14; z <= 14; z++) {
+                    double out = Math.hypot(x, z), edge = bite(x, Math.min(y, 24), z);
+                    if (out > edge + 1.6 || y <= 24 && out <= edge) continue;
+                    BlockPos at = pile.offset(x, -y, z);
+                    var state = level.getBlockState(at);
+                    if (state.isAir() || state.getDestroySpeed(level, at) < 0
+                            || !natural(state) && !state.is(Blocks.SANDSTONE)) continue;
+                    int band = y == 25 ? (int) out % 4 : turn(x, y, z); // rings on the floor
+                    var block = band == 0 ? Blocks.SMOOTH_SANDSTONE : band == 2 ? Blocks.BROWN_TERRACOTTA
+                            : band == 3 ? Blocks.ORANGE_TERRACOTTA : Blocks.SANDSTONE;
+                    level.setBlock(at, block.defaultBlockState(), 2 | 16);
+                }
+            }
+        }
+    }
+
     // Takes the pile, then the sand in a 9 by 9 circle under it. The client flies each block into the mouth
     private void devour(ServerLevel level) {
         finale = 3;
@@ -1557,7 +1621,9 @@ public class Sandworm extends Monster {
         int treasure = gone.size();
         for (int y = 1; y <= 24; y++) {
             for (int x = -12; x <= 12; x++) {
-                for (int z = -12; z <= 12; z++) gone.add(pile.offset(x, -y, z));
+                for (int z = -12; z <= 12; z++) {
+                    if (Math.hypot(x, z) <= bite(x, y, z)) gone.add(pile.offset(x, -y, z));
+                }
             }
         }
         for (int i = 0; i < gone.size(); i++) {
@@ -1569,6 +1635,7 @@ public class Sandworm extends Monster {
             blocks.add(net.minecraft.world.level.block.Block.getId(state));
             level.setBlock(pos, Blocks.AIR.defaultBlockState(), 2 | 16); // no updates, so the rim stays put
         }
+        toothMarks(level);
         locked.clear();
         swallowed.clear();
         mashed.clear();
@@ -1626,6 +1693,17 @@ public class Sandworm extends Monster {
 
     @Override
     public void die(DamageSource source) {
+        // a player's killing blow does not end it: it swallows them first
+        if (!burned && source.getEntity() instanceof ServerPlayer player && level() instanceof ServerLevel) {
+            setHealth(1);
+            if (gut == null) {
+                setInvulnerable(true);
+                bar.setVisible(false);
+                change(REST);
+                gut = WormGut.swallow(this, player);
+            }
+            return;
+        }
         super.die(source);
         bar.setProgress(0);
         if (fromTemple && level() instanceof ServerLevel level) {
@@ -1633,6 +1711,30 @@ public class Sandworm extends Monster {
             level.getServer().getPlayerList().broadcastSystemMessage(
                     Component.literal("The Bloom Worm has been slain!"), false);
         }
+    }
+
+    void preview(ServerPlayer player) {
+        home = blockPosition();
+        setInvulnerable(true);
+        bar.setVisible(false);
+        change(REST);
+        gut = WormGut.swallow(this, player);
+        gut.preview = true;
+    }
+
+    // The player ran out of time: the fight goes on with a quarter of its health
+    void escapedGut() {
+        setInvulnerable(false);
+        setHealth(getMaxHealth() / 4);
+        bar.setVisible(true);
+        change(EMERGE);
+    }
+
+    void burnedToDeath(ServerPlayer player) {
+        burned = true;
+        setInvulnerable(false);
+        setHealth(0);
+        die(player == null ? damageSources().onFire() : damageSources().playerAttack(player));
     }
 
     // Despawned without dying (peaceful, or everyone left): the temple can call it again
@@ -1653,20 +1755,14 @@ public class Sandworm extends Monster {
     }
 
     @Override
-    protected void dropCustomDeathLoot(ServerLevel level, DamageSource source, boolean byPlayer) {
-        super.dropCustomDeathLoot(level, source, byPlayer);
-        spawnAtLocation(new ItemStack(Items.DIAMOND, 12));
-        spawnAtLocation(new ItemStack(Items.NETHERITE_SCRAP, 4));
-        spawnAtLocation(new ItemStack(Items.ENCHANTED_GOLDEN_APPLE, 1));
-    }
-
-    @Override
     public void addAdditionalSaveData(CompoundTag tag) {
         super.addAdditionalSaveData(tag);
         if (home != null) tag.putLong("home", home.asLong());
         tag.putBoolean("temple", fromTemple);
         tag.putInt("finale", finale);
         tag.putInt("frenzy", frenzy);
+        tag.putInt("previewLeft", previewLeft);
+        if (gut != null && level() instanceof ServerLevel level) tag.put("gut", gut.save(level));
         if (pile != null) tag.putLong("pile", pile.asLong());
     }
 
@@ -1677,6 +1773,8 @@ public class Sandworm extends Monster {
         fromTemple = tag.getBoolean("temple");
         finale = tag.getInt("finale");
         frenzy = tag.getInt("frenzy");
+        previewLeft = tag.getInt("previewLeft");
+        if (tag.contains("gut") && level() instanceof ServerLevel level) gut = WormGut.load(level, tag.getCompound("gut"));
         if (tag.contains("pile")) pile = BlockPos.of(tag.getLong("pile"));
         if (finale == 1) finale = 2; // saved mid scene: the pile is placed below
         if (finale == 3) eatEnd = 0;

@@ -69,7 +69,8 @@ class ZombieDeath {
                 || event.getSource().is(DamageTypeTags.BYPASSES_INVULNERABILITY)) return; // /kill is instant
         event.setCanceled(true);
         BlockPos arena = level == level.getServer().overworld() ? ZombieBoss.arenaCenter(level) : null;
-        boolean inArena = arena != null && arena.getCenter().distanceTo(boss.position()) < 64;
+        boolean inArena = arena != null && !boss.getPersistentData().getBoolean(CutscenePreview.TAG)
+                && arena.getCenter().distanceTo(boss.position()) < 64;
         double floor = inArena ? arena.getY() : boss.getY();
         double x = inArena ? arena.getX() + 0.5 : boss.getX(), z = inArena ? arena.getZ() + 0.5 : boss.getZ();
         boss.getPersistentData().putDouble("bloomFromX", boss.getX());
@@ -134,7 +135,9 @@ class ZombieDeath {
             level.sendParticles(ParticleTypes.EXPLOSION_EMITTER, ground.x, floor + 1, ground.z, 2, 1, 0, 1, 0);
         }
         // Also covers a game closed mid-scene: the count carries on from where it was
-        if (time >= END) {
+        if (time >= END && boss.getPersistentData().getBoolean(CutscenePreview.TAG)) {
+            boss.discard(); // no reward, no healing the land
+        } else if (time >= END) {
             ExperienceOrb.award(level, ground.add(0, 1, 0), 500);
             for (ServerPlayer player : level.players()) {
                 player.displayClientMessage(Component.literal(
