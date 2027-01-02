@@ -195,7 +195,7 @@ final class SandwormIntro {
             return;
         }
         time++;
-        if (time == MUSIC_START) playTheme(mc);
+        if (time == MUSIC_START) playTheme(mc, ground, "worm_theme");
         if (time >= Sandworm.SCENE_END) {
             finish(mc);
             return;
@@ -357,16 +357,21 @@ final class SandwormIntro {
         worm = null;
     }
 
-    private static void playTheme(Minecraft mc) {
+    static boolean playing(String name) {
+        return theme != null && theme.getLocation().getPath().equals(name);
+    }
+
+    static void playTheme(Minecraft mc, Vec3 arena, String name) {
+        ground = arena; // the theme stops when you stray far from here
         wormGone = 0;
         theme = new SimpleSoundInstance(
-                ResourceLocation.fromNamespaceAndPath(ZombieEvolution.MODID, "worm_theme"),
+                ResourceLocation.fromNamespaceAndPath(ZombieEvolution.MODID, name),
                 SoundSource.RECORDS, 1.0F, 1.0F, SoundInstance.createUnseededRandom(),
                 true, 0, SoundInstance.Attenuation.NONE, 0, 0, 0, true);
         mc.getSoundManager().play(theme);
     }
 
-    private static void stopTheme() {
+    static void stopTheme() {
         if (theme != null) Minecraft.getInstance().getSoundManager().stop(theme);
         theme = null;
     }
@@ -376,7 +381,7 @@ final class SandwormIntro {
         Minecraft mc = Minecraft.getInstance();
         if (theme == null || mc.isPaused()) return;
         if (mc.player == null || mc.level == null || !mc.player.isAlive()
-                || mc.player.distanceToSqr(ground) > 96 * 96) {
+                || mc.player.distanceToSqr(ground) > 160 * 160) {
             stopTheme();
             return;
         }

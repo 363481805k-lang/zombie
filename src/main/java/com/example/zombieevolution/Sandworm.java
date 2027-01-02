@@ -57,7 +57,6 @@ public class Sandworm extends Monster {
     static final int EMERGE = 0, IDLE = 1, LUNGE = 2, SPRAY = 3, BURROW = 4, TUNNEL = 5, ERUPT = 6;
     static final int MARK = 7, LAUNCH = 8, LEAP = 9, TAIL = 10, CHARGE = 11, SPORES = 12, SNARE = 13, MORTAR = 14;
     static final int CINEMA = 15, AMBUSH = 16, RISE = 17, REST = 18;
-    static final int THROW = 32, AIM = 14, BURST = 30; // one sand throw: its length, when aimed, when it lands
     static final int SCENE_END = 360; // the length of the entrance
     float show = -1; // client only: how far the cutscene's worm has travelled along showPath
     WormPath showPath;
@@ -79,6 +78,32 @@ public class Sandworm extends Monster {
             return TYPE;
         }
     }
+    // ---- the finale at half health ----
+    // The server sends this twice: once for the sinking cutscene, once when the worm eats the pile
+    public record Finale(BlockPos spot, boolean eat, java.util.List<Long> at, java.util.List<Integer> blocks)
+            implements CustomPacketPayload {
+        static final Type<Finale> TYPE = new Type<>(
+                ResourceLocation.fromNamespaceAndPath(ZombieEvolution.MODID, "sandworm_finale"));
+        static final StreamCodec<RegistryFriendlyByteBuf, Finale> CODEC = StreamCodec.composite(
+                BlockPos.STREAM_CODEC, Finale::spot, ByteBufCodecs.BOOL, Finale::eat,
+                ByteBufCodecs.VAR_LONG.apply(ByteBufCodecs.list()), Finale::at,
+                ByteBufCodecs.VAR_INT.apply(ByteBufCodecs.list()), Finale::blocks, Finale::new);
+
+        @Override
+        public Type<Finale> type() {
+            return TYPE;
+        }
+    }
+    static final int SINK_END = 290, PILE_AT = 170, FALL = 30; // FALL: 1.5 seconds into the mouth
+    private static final java.util.Set<BlockPos> locked = new java.util.HashSet<>(); // the pile cannot be mined
+    private int finale, finaleTime, eatEnd; // 0 fighting, 1 sinking, 2 waiting for a player, 3 eating
+    private BlockPos pile;
+    // the escape: finale 4
+    private final java.util.Set<java.util.UUID> runners = new java.util.HashSet<>();
+    private final java.util.Map<BlockPos, Integer> crumbling = new java.util.HashMap<>(); // ticks left
+    private final java.util.List<java.util.List<BlockPos>> stones = new java.util.ArrayList<>();
+    private net.minecraft.core.Direction course;
+
     static final float CIRCLE = 6; // a dive hits this far round its landing spot, plus one
     // Aim locks this long before impact: about 25 ticks to sprint clear, and half a second to spare
     private static final int DODGE = 35;
@@ -137,19 +162,52 @@ public class Sandworm extends Monster {
     static void register(IEventBus modBus) {
         TYPES.register(modBus);
         modBus.addListener((EntityAttributeCreationEvent event) -> event.put(TYPE.get(), Monster.createMonsterAttributes()
-                .add(Attributes.MAX_HEALTH, 1024).add(Attributes.ARMOR, 14).add(Attributes.ARMOR_TOUGHNESS, 8)
+                .add(Attributes.MAX_HEALTH, 800).add(Attributes.ARMOR, 14).add(Attributes.ARMOR_TOUGHNESS, 8)
                 .add(Attributes.KNOCKBACK_RESISTANCE, 1).add(Attributes.FOLLOW_RANGE, 64).build()));
         NeoForge.EVENT_BUS.addListener(Sandworm::watchMarker);
+        NeoForge.EVENT_BUS.addListener(Sandworm::recover);
         NeoForge.EVENT_BUS.addListener(Sandworm::buildDesert);
         NeoForge.EVENT_BUS.addListener(Sandworm::sweepZombies);
         NeoForge.EVENT_BUS.addListener(Sandworm::keepZombiesOut);
         NeoForge.EVENT_BUS.addListener(
-                (net.neoforged.neoforge.event.server.ServerStoppedEvent event) -> quietUntil = 0);
+                (net.neoforged.neoforge.event.server.ServerStoppedEvent event) -> {
+                    quietUntil = 0;
+                    locked.clear();
+                });
         modBus.addListener((RegisterPayloadHandlersEvent event) -> event.registrar("1").playToClient(
                 Intro.TYPE, Intro.CODEC, (payload, context) -> SandwormIntro.start(payload)));
+        modBus.addListener((RegisterPayloadHandlersEvent event) -> event.registrar("1").playToClient(
+                Finale.TYPE, Finale.CODEC, (payload, context) -> WormFinaleClient.start(payload)));
+        // one big hit cannot skip the finale: damage stops at half health
+        NeoForge.EVENT_BUS.addListener((net.neoforged.neoforge.event.entity.living.LivingDamageEvent.Pre event) -> {
+            if (event.getEntity() instanceof Sandworm worm && worm.finale == 0
+                    && !event.getSource().is(DamageTypeTags.BYPASSES_INVULNERABILITY)) {
+                event.setNewDamage(Math.min(event.getNewDamage(),
+                        Math.max(0, worm.getHealth() - worm.getMaxHealth() / 2)));
+            }
+        });
+        NeoForge.EVENT_BUS.addListener((net.neoforged.neoforge.event.entity.living.LivingDamageEvent.Pre event) -> {
+            if (event.getEntity() instanceof Sandworm worm && worm.enraged()
+                    && !event.getSource().is(DamageTypeTags.BYPASSES_INVULNERABILITY)) {
+                event.setNewDamage(event.getNewDamage() * 0.75F);
+            }
+        });
+        NeoForge.EVENT_BUS.addListener((net.neoforged.neoforge.event.level.BlockEvent.BreakEvent event) -> {
+            if (locked.contains(event.getPos())) event.setCanceled(true);
+        });
         NeoForge.EVENT_BUS.addListener((LivingIncomingDamageEvent event) -> {
             Long until = safe.get(event.getEntity().getUUID()); // nothing hurts you while you watch
             if (until != null && event.getEntity().level().getGameTime() < until) event.setCanceled(true);
+        });
+        // swords and arrows cut deep. Raised before armour, and before the half health limit is applied
+        NeoForge.EVENT_BUS.addListener((LivingIncomingDamageEvent event) -> {
+            if (!(event.getEntity() instanceof Sandworm)) return;
+            var by = event.getSource().getDirectEntity();
+            boolean sword = by instanceof net.minecraft.world.entity.player.Player player
+                    && player.getMainHandItem().is(net.minecraft.tags.ItemTags.SWORDS);
+            boolean arrow = by instanceof net.minecraft.world.entity.projectile.AbstractArrow
+                    && !(by instanceof net.minecraft.world.entity.projectile.ThrownTrident);
+            if (sword || arrow) event.setAmount(event.getAmount() * 4);
         });
         NeoForge.EVENT_BUS.addListener(Sandworm::commands);
     }
@@ -167,17 +225,17 @@ public class Sandworm extends Monster {
     private static long quietUntil; // overworld game time
     private static Vec3 quietAt;
 
-    private static boolean unwanted(Entity entity) {
+    private static boolean unwanted(Entity entity, Vec3 centre) {
         return entity instanceof net.minecraft.world.entity.monster.Zombie
                 && !(entity instanceof net.minecraft.world.entity.monster.ZombifiedPiglin)
                 && !ZombieBoss.isBoss(entity) && !entity.hasCustomName() // name tagged ones and the Titan stay
-                && entity.position().distanceToSqr(quietAt) < QUIET * QUIET;
+                && entity.position().distanceToSqr(centre) < QUIET * QUIET;
     }
 
-    private static void killZombies(ServerLevel level) {
-        var area = new net.minecraft.world.phys.AABB(quietAt, quietAt).inflate(QUIET);
+    private static void killZombies(ServerLevel level, Vec3 centre) {
+        var area = new net.minecraft.world.phys.AABB(centre, centre).inflate(QUIET);
         for (var zombie : level.getEntitiesOfClass(net.minecraft.world.entity.monster.Zombie.class, area,
-                z -> z.isAlive() && unwanted(z))) {
+                z -> z.isAlive() && unwanted(z, centre))) {
             zombie.kill();
         }
     }
@@ -185,13 +243,21 @@ public class Sandworm extends Monster {
     // catches any that walk in or load while it plays
     private static void sweepZombies(ServerTickEvent.Post event) {
         ServerLevel level = event.getServer().overworld();
-        if (level.getGameTime() < quietUntil && event.getServer().getTickCount() % 5 == 0) killZombies(level);
+        if (event.getServer().getTickCount() % 5 != 0) return;
+        if (level.getGameTime() < quietUntil) killZombies(level, quietAt);
+        BlockPos calm = lair(level).calm;
+        if (calm != null) killZombies(level, Vec3.atBottomCenterOf(calm));
     }
 
     // and nothing new spawns
     private static void keepZombiesOut(net.neoforged.neoforge.event.entity.EntityJoinLevelEvent event) {
-        if (event.getLevel() instanceof ServerLevel level && level.dimension() == Level.OVERWORLD
-                && !event.loadedFromDisk() && level.getGameTime() < quietUntil && unwanted(event.getEntity())) {
+        if (!(event.getLevel() instanceof ServerLevel level) || level.dimension() != Level.OVERWORLD
+                || event.loadedFromDisk() || !(event.getEntity() instanceof net.minecraft.world.entity.monster.Zombie)) {
+            return;
+        }
+        BlockPos calm = lair(level).calm;
+        if (level.getGameTime() < quietUntil && unwanted(event.getEntity(), quietAt)
+                || calm != null && unwanted(event.getEntity(), Vec3.atBottomCenterOf(calm))) {
             event.setCanceled(true);
         }
     }
@@ -398,7 +464,7 @@ public class Sandworm extends Monster {
             }
             quietAt = player.position();
             quietUntil = level.getGameTime() + SCENE_END;
-            killZombies(level);
+            killZombies(level, quietAt);
             data.spawned = true;
             data.setDirty();
             server.getPlayerList().broadcastSystemMessage(Component.literal("The ground is moving..."), false);
@@ -695,6 +761,12 @@ public class Sandworm extends Monster {
         super.tick();
         stateTime++;
         setDeltaMovement(Vec3.ZERO);
+        // burning shows as flames and smoke; not while it is out of sight
+        if (level() instanceof ServerLevel level && isOnFire() && tickCount % 4 == 0
+                && state() != CINEMA && state() != TUNNEL && state() != MARK) {
+            level.sendParticles(ParticleTypes.FLAME, getX(), getY() + 12, getZ(), 25, 5, 7, 5, 0.02);
+            level.sendParticles(ParticleTypes.SMOKE, getX(), getY() + 16, getZ(), 8, 5, 6, 5, 0.01);
+        }
     }
 
     @Override
@@ -702,6 +774,11 @@ public class Sandworm extends Monster {
         ServerLevel level = (ServerLevel) level();
         if (home == null) home = blockPosition();
         bar.setProgress(getHealth() / getMaxHealth());
+        if (finale == 0 && isAlive() && getHealth() <= getMaxHealth() / 2) startFinale(level);
+        if (finale != 0 && finale != 5) { // 5: escaped, and the fight is back on
+            tickFinale(level);
+            return;
+        }
 
         ServerPlayer prey = null;
         double best = 128 * 128;
@@ -718,7 +795,8 @@ public class Sandworm extends Monster {
                 change(IDLE);
             }
             // everyone fled or died: it goes back under and waits
-            if (fromTemple && state() != CINEMA && ++empty > 600) discard();
+            // past half way it waits for them instead, so the fight is not lost
+            if (finale == 0 && fromTemple && state() != CINEMA && ++empty > 600) discard();
             if (state() != EMERGE && state() != CINEMA) return;
         } else {
             empty = 0;
@@ -735,7 +813,8 @@ public class Sandworm extends Monster {
                 if (!(near instanceof ServerPlayer) && near.distanceToSqr(this) < 20 * 20) strike(near, 30);
             }
         }
-        boolean angry = getHealth() < getMaxHealth() / 2;
+        boolean angry = enraged() || getHealth() < getMaxHealth() / 2;
+        if (enraged() && tickCount % 40 == 0) playOblivion(level); // also for anyone who comes back
         if (sporeWait > 0) sporeWait--;
         tickCloud(level);
         int t = stateTime;
@@ -805,11 +884,11 @@ public class Sandworm extends Monster {
                 if (t < (angry ? 3 : 7)) return;
                 if (lurches >= untilRest) {
                     lurches = 0;
-                    untilRest = 2 + random.nextInt(2);
+                    untilRest = (enraged() ? 4 : 2) + random.nextInt(2);
                     // surfaces in your way if you are running, otherwise close by
                     double angle = random.nextDouble() * Math.PI * 2;
-                    Vec3 spot = running() ? prey.position().add(heading.normalize().scale(34))
-                            : prey.position().add(Math.cos(angle) * 30, 0, Math.sin(angle) * 30);
+                    Vec3 spot = running() ? prey.position().add(heading.normalize().scale(16))
+                            : prey.position().add(Math.cos(angle) * 14, 0, Math.sin(angle) * 14);
                     spot = flat(clamp(spot));
                     setPos(spot.x, spot.y, spot.z);
                     look(prey.position());
@@ -1037,43 +1116,10 @@ public class Sandworm extends Monster {
         }
     }
 
-    // Head up and catching its breath: the time to hit it, while it flings sand that throws you skyward
+    // Head up and catching its breath: the time to hit it
     private void rest(ServerLevel level, ServerPlayer prey, int t, boolean angry) {
         face(prey);
-        int cycle = t % THROW;
-        if (cycle == AIM) {
-            java.util.List<Vec3> at = new java.util.ArrayList<>();
-            for (ServerPlayer player : level.players()) {
-                if (player.isAlive() && !player.isSpectator() && !player.isCreative()
-                        && player.distanceToSqr(this) < 90 * 90) {
-                    at.add(flat(player.position()));
-                    if (player == prey && running()) at.add(flat(predict(prey, BURST - AIM))); // and where you head
-                }
-            }
-            for (int i = 0; i < 5; i++) { // and wildly all around
-                double angle = random.nextDouble() * Math.PI * 2, far = 7 + random.nextDouble() * 14;
-                at.add(flat(position().add(Math.cos(angle) * far, 0, Math.sin(angle) * far)));
-            }
-            mark(at);
-            sound(SoundEvents.RAVAGER_ATTACK, 4, 0.5F);
-        }
-        if (cycle > AIM && cycle < BURST && cycle % 3 == 0) {
-            for (Vec3 mark : marks()) ring(level, mark, 4.5, 28);
-        }
-        if (cycle == BURST && t > AIM) {
-            java.util.List<Vec3> at = marks();
-            for (Vec3 mark : at) {
-                for (int y = 0; y < 7; y += 2) sand(level, mark.add(0, y, 0), 40, 1);
-            }
-            sound(SoundEvents.GENERIC_EXPLODE.value(), 3, 0.8F);
-            for (LivingEntity player : victims(level)) {
-                if (at.stream().anyMatch(m -> m.distanceToSqr(player.position()) < 20)
-                        && strike(player, 10)) {
-                    fling(player, new Vec3(0, 1.35, 0));
-                }
-            }
-        }
-        if (t >= (angry ? 1 : 2) * THROW + 4) { // one last attack from up here, then under again
+        if (t >= (enraged() ? 100 : angry ? 160 : 220)) { // 8 or 11 seconds, then one last attack from up here
             if (getHealth() < getMaxHealth() * 0.4F && sporeWait <= 0) {
                 change(SPORES);
             } else if (random.nextInt(5) == 0) { // now and then one of the old ones
@@ -1088,7 +1134,7 @@ public class Sandworm extends Monster {
     // Works through everything it knows before repeating; a newly unlocked set comes first
     private int nextAttack() {
         float health = getHealth() / getMaxHealth();
-        int now = health < 0.3F ? 3 : health < 0.55F ? 2 : health < 0.8F ? 1 : 0;
+        int now = enraged() || health < 0.3F ? 3 : health < 0.55F ? 2 : health < 0.8F ? 1 : 0;
         if (now > tier) {
             tier = now;
             queue.clear();
@@ -1202,8 +1248,12 @@ public class Sandworm extends Monster {
         return found;
     }
 
+    private boolean enraged() { // second half of the fight
+        return finale == 5;
+    }
+
     private boolean strike(LivingEntity victim, float damage) {
-        if (!victim.hurt(damageSources().mobAttack(this), damage * POWER)) return false;
+        if (!victim.hurt(damageSources().mobAttack(this), damage * POWER * (enraged() ? 1.35F : 1))) return false;
         fling(victim, new Vec3(0, 0.4, 0)); // everything shoves; some attacks then aim their own
         return true;
     }
@@ -1311,6 +1361,275 @@ public class Sandworm extends Monster {
 
     // ---- being a boss ----
 
+    private void startFinale(ServerLevel level) {
+        finale = 1;
+        finaleTime = 0;
+        setHealth(getMaxHealth() / 2);
+        Vec3 at = clamp(position());
+        pile = BlockPos.containing(floor(level, new Vec3(at.x, home.getY(), at.z)));
+        setPos(Vec3.atBottomCenterOf(pile));
+        change(CINEMA); // unseen and unhurtable from here on
+        bar.setVisible(false);
+        entityData.set(WALL, new CompoundTag());
+        entityData.set(MARKS, new CompoundTag());
+        cloudTime = 0;
+        Lair data = lair(level);
+        data.calm = home;
+        data.setDirty();
+        killZombies(level, Vec3.atBottomCenterOf(home));
+        for (ServerPlayer player : level.players()) { // stood clear of the hole that is coming
+            if (!player.isAlive() || player.isSpectator()
+                    || player.distanceToSqr(Vec3.atCenterOf(pile)) > 48 * 48) continue;
+            Vec3 out = player.position().subtract(Vec3.atBottomCenterOf(pile)).multiply(1, 0, 1);
+            out = out.length() < 1 ? new Vec3(0, 0, 1) : out.normalize();
+            Vec3 stand = floor(level, Vec3.atBottomCenterOf(pile).add(out.scale(9)));
+            player.stopRiding();
+            player.teleportTo(level, stand.x, stand.y, stand.z,
+                    (float) Math.toDegrees(Math.atan2(out.x, -out.z)), 10);
+        }
+        watchers(level, SINK_END + 20, new Finale(pile, false, java.util.List.of(), java.util.List.of()));
+    }
+
+    // Everyone nearby sees the scene and cannot be hurt while it runs
+    private void watchers(ServerLevel level, int ticks, Finale scene) {
+        for (ServerPlayer player : level.players()) {
+            if (player.distanceToSqr(Vec3.atCenterOf(pile)) > 128 * 128) continue;
+            safe.put(player.getUUID(), level.getGameTime() + ticks);
+            PacketDistributor.sendToPlayer(player, scene);
+        }
+    }
+
+    // A 3 by 3 bed of gold with diamonds heaped on top
+    private java.util.List<BlockPos> heap() {
+        java.util.List<BlockPos> found = new java.util.ArrayList<>();
+        for (int x = -1; x <= 1; x++) {
+            for (int z = -1; z <= 1; z++) {
+                found.add(pile.offset(x, 0, z));
+                if (x == 0 || z == 0) found.add(pile.offset(x, 1, z));
+            }
+        }
+        return found;
+    }
+
+    private void tickFinale(ServerLevel level) {
+        finaleTime++;
+        if (finale == 1) {
+            if (finaleTime == PILE_AT) {
+                for (BlockPos at : heap()) {
+                    level.setBlock(at, (at.getY() > pile.getY() ? Blocks.DIAMOND_BLOCK : Blocks.GOLD_BLOCK)
+                            .defaultBlockState(), 3);
+                }
+            }
+            if (finaleTime >= SINK_END) finale = 2;
+        } else if (finale == 2) {
+            if (level.getBlockState(pile).isAir()) { // saved before the pile appeared
+                finale = 1;
+                finaleTime = PILE_AT - 1;
+                return;
+            }
+            locked.addAll(heap());
+            // no walking up to it: the cutscene does that, so the worm strikes as soon as it ends
+            if (level.players().stream().anyMatch(p -> p.isAlive() && !p.isSpectator()
+                    && p.distanceToSqr(Vec3.atBottomCenterOf(pile)) < 48 * 48)) devour(level);
+        } else if (finale == 3) {
+            if (finaleTime > eatEnd) startEscape(level);
+        } else {
+            tickEscape(level);
+        }
+    }
+
+    // The escape is over: the boss fight carries on from half health
+    private void resume(ServerLevel level) {
+        locked.clear();
+        finale = 5;
+        crumbling.clear();
+        stones.clear();
+        Vec3 at = Vec3.atBottomCenterOf(pile);
+        if (course != null) {
+            at = Vec3.atBottomCenterOf(spot(62, 0, 1)); // it comes up past the finish, on solid sand
+        }
+        setPos(floor(level, clamp(at)));
+        bar.setVisible(true);
+        change(EMERGE);
+        playOblivion(level);
+    }
+
+    // Takes over from the old theme for the rest of the fight
+    private void playOblivion(ServerLevel level) {
+        for (ServerPlayer player : level.players()) {
+            if (player.distanceToSqr(this) < 128 * 128) {
+                PacketDistributor.sendToPlayer(player,
+                        new Finale(pile, false, java.util.List.of(2L), java.util.List.of()));
+            }
+        }
+    }
+
+    // Falling costs half your health for 45 seconds, then it is handed back
+    private static final ResourceLocation WEAK =
+            ResourceLocation.fromNamespaceAndPath(ZombieEvolution.MODID, "worm_fall");
+
+    private static void weaken(ServerPlayer player) {
+        var health = player.getAttribute(Attributes.MAX_HEALTH);
+        var data = player.getPersistentData();
+        if (health == null) return;
+        if (!health.hasModifier(WEAK)) { // falling again only restarts the clock
+            float lost = player.getHealth() / 2;
+            health.addOrReplacePermanentModifier(new net.minecraft.world.entity.ai.attributes.AttributeModifier(WEAK,
+                    -0.5, net.minecraft.world.entity.ai.attributes.AttributeModifier.Operation.ADD_MULTIPLIED_TOTAL));
+            player.setHealth(lost);
+            data.putFloat("bloomLost", lost);
+        }
+        data.putLong("bloomWeakUntil", player.serverLevel().getServer().overworld().getGameTime() + 20 * 45);
+    }
+
+    private static void recover(net.neoforged.neoforge.event.tick.PlayerTickEvent.Post event) {
+        if (!(event.getEntity() instanceof ServerPlayer player) || !player.isAlive()) return;
+        var data = player.getPersistentData();
+        if (!data.contains("bloomWeakUntil")
+                || player.serverLevel().getServer().overworld().getGameTime() < data.getLong("bloomWeakUntil")) return;
+        var health = player.getAttribute(Attributes.MAX_HEALTH);
+        if (health != null && health.removeModifier(WEAK)) player.heal(data.getFloat("bloomLost"));
+        data.remove("bloomWeakUntil");
+        data.remove("bloomLost");
+    }
+
+    // A block of the course: forward from the pile, side to side, and up from the sand's surface
+    private BlockPos spot(int forward, int side, int up) {
+        return pile.relative(course, forward).relative(course.getClockWise(), side).above(up - 1);
+    }
+
+    private void startEscape(ServerLevel level) {
+        java.util.List<ServerPlayer> near = level.players().stream().filter(p -> p.isAlive() && !p.isSpectator()
+                && p.distanceToSqr(Vec3.atCenterOf(pile)) < 48 * 48).toList();
+        if (near.isEmpty()) {
+            resume(level);
+            return;
+        }
+        finale = 4;
+        finaleTime = 0;
+        Vec3 out = near.get(0).position().subtract(Vec3.atBottomCenterOf(pile));
+        course = net.minecraft.core.Direction.getNearest(out.x, 0, out.z);
+        if (course.getAxis().isVertical()) course = net.minecraft.core.Direction.NORTH;
+        for (int forward = 8; forward <= 48; forward++) { // the sand gives way
+            for (int side = -6; side <= 6; side++) {
+                for (int up = -9; up <= 4; up++) {
+                    BlockPos at = spot(forward, side, up);
+                    var state = level.getBlockState(at);
+                    if (!state.isAir() && (natural(state) || state.is(Blocks.SANDSTONE))) {
+                        level.setBlock(at, Blocks.AIR.defaultBlockState(), 2 | 16);
+                    }
+                }
+            }
+        }
+        for (int forward = 8; forward <= 10; forward++) { // where you start
+            for (int side = -1; side <= 1; side++) stone(level, spot(forward, side, 0), Blocks.CUT_SANDSTONE);
+        }
+        int[] along = {12, 16, 20, 24, 28, 32, 36, 40, 44}, across = {0, 0, 1, 0, 0, -1, 0, 0, 0};
+        for (int i = 0; i < along.length; i++) { // 3 by 3, one block apart
+            java.util.List<BlockPos> one = new java.util.ArrayList<>();
+            for (int x = 0; x < 3; x++) {
+                for (int z = -1; z <= 1; z++) one.add(spot(along[i] + x, across[i] + z, 0));
+            }
+            one.forEach(at -> stone(level, at, Blocks.CHISELED_SANDSTONE));
+            stones.add(one);
+        }
+        for (int forward = 48; forward <= 52; forward++) { // solid ground
+            for (int side = -2; side <= 2; side++) stone(level, spot(forward, side, 0), Blocks.SANDSTONE);
+        }
+        Vec3 begin = Vec3.atBottomCenterOf(spot(9, 0, 1));
+        for (ServerPlayer player : near) {
+            runners.add(player.getUUID());
+            safe.remove(player.getUUID());
+            player.stopRiding();
+            player.teleportTo(level, begin.x, begin.y, begin.z, course.toYRot(), 10);
+            title(player, "\u00a7cESCAPE!", "Get across. Don't fall.");
+            PacketDistributor.sendToPlayer(player,
+                    new Finale(pile, false, java.util.List.of(0L), java.util.List.of()));
+        }
+    }
+
+    private void stone(ServerLevel level, BlockPos at, net.minecraft.world.level.block.Block block) {
+        level.setBlock(at, block.defaultBlockState(), 2 | 16);
+        locked.add(at);
+    }
+
+    private void title(ServerPlayer player, String big, String small) {
+        player.connection.send(new net.minecraft.network.protocol.game.ClientboundSetSubtitleTextPacket(
+                Component.literal(small)));
+        player.connection.send(new net.minecraft.network.protocol.game.ClientboundSetTitleTextPacket(
+                Component.literal(big)));
+    }
+
+    private void tickEscape(ServerLevel level) {
+        if (course == null) { // the world was reloaded mid escape
+            resume(level);
+            return;
+        }
+        for (var id : java.util.List.copyOf(runners)) {
+            ServerPlayer player = level.getServer().getPlayerList().getPlayer(id);
+            if (player == null || !player.isAlive() || player.level() != level) {
+                runners.remove(id);
+                continue;
+            }
+            BlockPos under = BlockPos.containing(player.getX(), player.getY() - 0.2, player.getZ());
+            int forward = (under.getX() - pile.getX()) * course.getStepX()
+                    + (under.getZ() - pile.getZ()) * course.getStepZ();
+            if (player.getY() < pile.getY() - 5) { // into the worm
+                if (!player.isCreative()) weaken(player);
+                crumbling.clear(); // back to the start, with every platform rebuilt
+                stones.forEach(one -> one.forEach(at -> stone(level, at, Blocks.CHISELED_SANDSTONE)));
+                Vec3 begin = Vec3.atBottomCenterOf(spot(9, 0, 1));
+                player.resetFallDistance();
+                player.teleportTo(level, begin.x, begin.y, begin.z, course.toYRot(), 10);
+            } else if (player.onGround() && forward >= 48 && player.getY() >= pile.getY() - 0.5) {
+                runners.remove(id);
+            } else if (player.onGround()) {
+                // standing near an edge counts too, so check everything the feet could be on
+                var feet = player.getBoundingBox().move(0, -0.2, 0);
+                for (var one : stones) {
+                    if (one.stream().anyMatch(at -> feet.intersects(new net.minecraft.world.phys.AABB(at)))) {
+                        one.forEach(at -> crumbling.putIfAbsent(at, 60));
+                    }
+                }
+            }
+        }
+        for (var entry : crumbling.entrySet()) {
+            int left = entry.getValue() - 1;
+            entry.setValue(left);
+            if (left == 0) level.destroyBlock(entry.getKey(), false);
+        }
+        if (runners.isEmpty()) resume(level);
+    }
+
+    // Takes the pile, then the sand in a 9 by 9 circle under it. The client flies each block into the mouth
+    private void devour(ServerLevel level) {
+        finale = 3;
+        finaleTime = 0;
+        java.util.List<Long> at = new java.util.ArrayList<>();
+        java.util.List<Integer> blocks = new java.util.ArrayList<>();
+        java.util.List<BlockPos> gone = heap();
+        int treasure = gone.size();
+        for (int y = 1; y <= 6; y++) {
+            for (int x = -4; x <= 4; x++) {
+                for (int z = -4; z <= 4; z++) {
+                    if (x * x + z * z <= 20) gone.add(pile.offset(x, -y, z));
+                }
+            }
+        }
+        for (int i = 0; i < gone.size(); i++) {
+            BlockPos pos = gone.get(i);
+            var state = level.getBlockState(pos);
+            if (state.isAir() || state.hasBlockEntity() || state.getDestroySpeed(level, pos) < 0) continue;
+            if (i >= treasure && !natural(state) && !state.is(Blocks.SANDSTONE)) continue; // leaves anything a player built
+            at.add(pos.asLong());
+            blocks.add(net.minecraft.world.level.block.Block.getId(state));
+            level.setBlock(pos, Blocks.AIR.defaultBlockState(), 2 | 16); // no updates, so the rim stays put
+        }
+        locked.clear();
+        eatEnd = 170; // the swallow, with the warning typed over it
+        watchers(level, eatEnd, new Finale(pile, true, at, blocks));
+    }
+
     @Override
     public boolean isInvulnerableTo(DamageSource source) {
         if (source.is(DamageTypeTags.BYPASSES_INVULNERABILITY)) return super.isInvulnerableTo(source);
@@ -1318,6 +1637,12 @@ public class Sandworm extends Monster {
                 || WormAttacks.body(state()) // its body is all over the place, not where its hitbox is
                 || state() == TUNNEL || state() == MARK || state() == EMERGE || state() == CINEMA || source.is(DamageTypes.IN_WALL)
                 || source.is(DamageTypes.FALL) || source.is(DamageTypes.DROWN) || super.isInvulnerableTo(source);
+    }
+
+    // no giant sheet of fire over something this size
+    @Override
+    public boolean displayFireAnimation() {
+        return false;
     }
 
     @Override
@@ -1387,6 +1712,8 @@ public class Sandworm extends Monster {
         super.addAdditionalSaveData(tag);
         if (home != null) tag.putLong("home", home.asLong());
         tag.putBoolean("temple", fromTemple);
+        tag.putInt("finale", finale);
+        if (pile != null) tag.putLong("pile", pile.asLong());
     }
 
     @Override
@@ -1394,12 +1721,16 @@ public class Sandworm extends Monster {
         super.readAdditionalSaveData(tag);
         if (tag.contains("home")) home = BlockPos.of(tag.getLong("home"));
         fromTemple = tag.getBoolean("temple");
+        finale = tag.getInt("finale");
+        if (tag.contains("pile")) pile = BlockPos.of(tag.getLong("pile"));
+        if (finale == 1) finale = 2; // saved mid scene: the pile is placed below
+        if (finale == 3) eatEnd = 0;
     }
 
     static class Lair extends SavedData {
         boolean spawned, announced, chosen, built, forced; // forced: asked for by command before its day
         int step; // chunks of desert raised so far
-        BlockPos marker;
+        BlockPos marker, calm; // calm: no zombies round here any more
 
         static Lair load(CompoundTag tag, HolderLookup.Provider registries) {
             Lair data = new Lair();
@@ -1409,6 +1740,7 @@ public class Sandworm extends Monster {
             data.built = tag.getBoolean("built");
             data.forced = tag.getBoolean("forced");
             data.step = tag.getInt("step");
+            if (tag.contains("calm")) data.calm = BlockPos.of(tag.getLong("calm"));
             if (tag.contains("marker")) data.marker = BlockPos.of(tag.getLong("marker"));
             return data;
         }
@@ -1421,6 +1753,7 @@ public class Sandworm extends Monster {
             tag.putBoolean("built", built);
             tag.putBoolean("forced", forced);
             tag.putInt("step", step);
+            if (calm != null) tag.putLong("calm", calm.asLong());
             if (marker != null) tag.putLong("marker", marker.asLong());
             return tag;
         }

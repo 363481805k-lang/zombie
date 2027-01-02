@@ -41,7 +41,7 @@ class SandwormRenderer extends EntityRenderer<Sandworm> {
     private int light, overlay;
     private int tint = -1; // darkens the body as it burns
     private float burnt; // 0 healthy, 1 charred black
-    private static final float SIZE = 6.8F, TAIL_SIZE = 4; // how big the whole beast is drawn
+    static final float SIZE = 6.8F, TAIL_SIZE = 4; // how big the whole beast is drawn
     private double originX, originY, originZ; // where the pose started, for drawing at world positions
 
     private SandwormRenderer(EntityRendererProvider.Context context) {
@@ -122,8 +122,10 @@ class SandwormRenderer extends EntityRenderer<Sandworm> {
         if (worm.deathTime == 0) effects(worm, state, worm.stateTime + partial, worm.tickCount + partial);
         if (state == Sandworm.TUNNEL || state == Sandworm.MARK) return;
         char_(hurt);
-        if (WormAttacks.body(state) && worm.deathTime == 0) {
-            wholeBody(worm, state, worm.stateTime + partial, worm.tickCount + partial);
+        if ((WormAttacks.body(state) || state == Sandworm.TAIL) && worm.deathTime == 0) {
+            float facing = Mth.rotLerp(partial, worm.yBodyRotO, worm.yBodyRot);
+            if (state == Sandworm.TAIL) tailSweep(worm, facing, worm.stateTime + partial, worm.tickCount + partial);
+            else wholeBody(worm, state, facing, worm.stateTime + partial, worm.tickCount + partial);
             char_(0);
             return;
         }
@@ -173,13 +175,11 @@ class SandwormRenderer extends EntityRenderer<Sandworm> {
             y = Mth.lerp(settle, 11, y);
             open = 0;
         }
-        if (state == Sandworm.REST) { // head high; it dips to scoop the sand, then flicks it
-            float c = (t % Sandworm.THROW) / Sandworm.THROW;
-            float dip = ease((c - 0.1F) / 0.3F) * (1 - ease((c - 0.42F) / 0.12F));
-            float flick = ease((c - 0.42F) / 0.12F) * (1 - ease((c - 0.6F) / 0.3F));
-            z = 4 + 3 * dip - 2 * flick;
-            y = 3.2F - 1.2F * dip + 2.5F * flick;
-            open = 35 - 25 * dip + 35 * flick;
+        if (state == Sandworm.REST) { // head low and close, breathing hard
+            float settle = ease(t / 20);
+            y = Mth.lerp(settle, y, 1.8F + Mth.sin(age * 0.12F) * 0.2F);
+            z = Mth.lerp(settle, z, 5);
+            open = 30 + 10 * Mth.sin(age * 0.12F);
         } else if (state == Sandworm.SPORES) {
             float up = ease(t / 14) * (1 - ease((t - 26) / 10));
             z -= 2 * up;
@@ -239,13 +239,6 @@ class SandwormRenderer extends EntityRenderer<Sandworm> {
         head(open);
         crown(age);
         pose.popPose();
-        if (state == Sandworm.TAIL) {
-            pose.pushPose();
-            pose.mulPose(Axis.YP.rotationDegrees(-Mth.rotLerp(partial, worm.yBodyRotO, worm.yBodyRot)));
-            pose.scale(TAIL_SIZE, TAIL_SIZE, TAIL_SIZE);
-            tail(t);
-            pose.popPose();
-        }
         char_(0);
         super.render(worm, yaw, partial, poseStack, buffers, packedLight);
     }
@@ -522,17 +515,66 @@ class SandwormRenderer extends EntityRenderer<Sandworm> {
         return out;
     }
 
-    // The entire animal, laid along the shape the server is hitting with
-    private void wholeBody(Sandworm worm, int state, float t, float age) {
+    // The resting arch as a list of points, head first: where every body pose starts from and returns to
+    private List<Vec3> arch(float facing, float y, float z) {
+        Vec3 o = new Vec3(originX, originY, originZ), ahead = Vec3.directionFromRotation(0, facing);
+        List<Vec3> points = new java.util.ArrayList<>();
+        for (int i = 0; i < WormAttacks.SEGMENTS; i++) {
+            float k = 1 - i / (float) (WormAttacks.SEGMENTS - 1), r = 1 - k;
+            float pz = r * r * -5 + 2 * r * k * -4 + k * k * z, py = r * r * -3 + 2 * r * k * 8 + k * k * y;
+            points.add(o.add(ahead.scale((pz - 4) * SIZE)).add(0, py * SIZE, 0));
+        }
+        return points;
+    }
+
+    private static List<Vec3> blend(List<Vec3> from, List<Vec3> to, float amount) {
+        List<Vec3> points = new java.util.ArrayList<>();
+        for (int i = 0; i < from.size(); i++) points.add(from.get(i).lerp(to.get(i), amount));
+        return points;
+    }
+
+    private void wholeBody(Sandworm worm, int state, float facing, float t, float age) {
         List<Vec3> marks = worm.marks();
         if (marks.isEmpty()) return;
-        List<Vec3> spine = smooth(WormAttacks.spine(state, t, new Vec3(originX, originY, originZ), marks));
-        int count = spine.size(), rgb = hue(state);
+        List<Vec3> pose = WormAttacks.spine(state, t, new Vec3(originX, originY, originZ), marks);
+        float left = WormAttacks.length(state) - t;
+        if (t < 16) pose = blend(arch(facing, 1.8F, 5), pose, ease(t / 16));
+        else if (left < 12) pose = blend(arch(facing, 3.2F, 4), pose, ease(left / 12));
+        serpent(pose, hue(state), age);
+        if (left > 12) trails(state, t, marks, hue(state));
+    }
+
+    // The old tail sweep, as one unbroken animal: head held high, body down to the sand, tail swinging out
+    private void tailSweep(Sandworm worm, float facing, float t, float age) {
+        Vec3 o = new Vec3(originX, originY, originZ), ahead = Vec3.directionFromRotation(0, facing);
+        Vec3 head = o.add(ahead.scale(7)).add(0, 24, 0), neck = o.add(ahead.scale(-10)).add(0, 20, 0),
+                root = o.add(0, 3.5, 0);
+        List<Vec3> points = new java.util.ArrayList<>();
+        int top = 10;
+        for (int i = 0; i < WormAttacks.SEGMENTS; i++) {
+            if (i < top) {
+                float k = i / (float) top, r = 1 - k;
+                points.add(head.scale(r * r).add(neck.scale(2 * r * k)).add(root.scale(k * k)));
+            } else {
+                float out = (i - top) / (float) (WormAttacks.SEGMENTS - 1 - top);
+                // the far end trails a little, like a whip
+                double swing = Math.toRadians(Sandworm.tailAngle(t) - 11 * out - facing);
+                points.add(o.add(Math.sin(swing) * 47 * out, 3.5 - out, Math.cos(swing) * 47 * out));
+            }
+        }
+        float up = ease(t / 12) * (1 - ease((t - 32) / 8));
+        serpent(blend(arch(facing, 1.8F, 5), points, up), 0xFF5A1E, age);
+    }
+
+    // The entire animal, laid along a line of points
+    private void serpent(List<Vec3> points, int rgb, float age) {
+        List<Vec3> spine = smooth(points);
+        int count = spine.size();
         for (int i = count - 1; i >= 0; i--) {
             Vec3 here = spine.get(i);
             if (here.y < originY - 10) continue; // under the sand
             Vec3 way = spine.get(Math.max(0, i - 1)).subtract(spine.get(Math.min(count - 1, i + 1)));
-            float gap = (float) Mth.clamp(way.length() / (i == 0 || i == count - 1 ? 1 : 2), 1.5, 5);
+            float gap = (float) Mth.clamp(way.length() / (i == 0 || i == count - 1 ? 1 : 2), 1.5, 9);
             way = way.lengthSqr() < 0.001 ? new Vec3(0, 1, 0) : way.normalize();
             float u = i / (float) (count - 1);
             at(here);
@@ -580,7 +622,6 @@ class SandwormRenderer extends EntityRenderer<Sandworm> {
                 pose.popPose();
             }
         }
-        trails(state, t, marks, rgb);
     }
 
     // Swooshes following the fast parts, drawn from where they really were a few ticks ago
@@ -813,7 +854,6 @@ class SandwormRenderer extends EntityRenderer<Sandworm> {
             breach(worm.position(), t - 6, 0.8F);
         } else if (state == Sandworm.REST) {
             crater(worm.position(), 1, 1.1F);
-            sandThrow(worm, t, age);
         } else if (state == Sandworm.SPRAY) {
             Vec3 mouth = worm.position().add(Vec3.directionFromRotation(0, worm.getYRot()).scale(9)).add(0, 20, 0);
             if (t < 14) charge(mouth, t / 14, age); // it gathers before it pours
@@ -848,42 +888,6 @@ class SandwormRenderer extends EntityRenderer<Sandworm> {
                 } else {
                     shockwave(mark, 6, t - 30);
                 }
-            }
-        }
-    }
-
-    // Clods arcing out to each mark, then a column of sand and barbs bursting up there
-    private void sandThrow(Sandworm worm, float t, float age) {
-        if (t < Sandworm.AIM) return;
-        float cycle = t % Sandworm.THROW, since = (t - Sandworm.BURST) % Sandworm.THROW;
-        Vec3 mouth = worm.position().add(Vec3.directionFromRotation(0, worm.getYRot()).scale(10)).add(0, 22, 0);
-        for (Vec3 mark : worm.marks()) {
-            if (cycle >= Sandworm.AIM && cycle < Sandworm.BURST) {
-                float p = (cycle - Sandworm.AIM) / (Sandworm.BURST - Sandworm.AIM);
-                telegraph(mark, 4.5F, p, age);
-                for (int i = 0; i < 6; i++) { // a clod trailing grit
-                    float q = p - i * 0.045F;
-                    if (q < 0) continue;
-                    at(mouth.lerp(mark, q).add(0, Math.sin(q * Math.PI) * 9, 0));
-                    pose.mulPose(Axis.YP.rotationDegrees(age * 25 + i * 50));
-                    pose.mulPose(Axis.XP.rotationDegrees(age * 18 + i * 70));
-                    float size = 3.2F - i * 0.4F;
-                    box(SAND, 0, 0, 0, size, size, size);
-                    pose.popPose();
-                }
-            } else if (t >= Sandworm.BURST && since < 12) {
-                float up = ease(since / 3) * (1 - ease((since - 6) / 6));
-                at(mark);
-                for (int i = 0; i < 7; i++) {
-                    pose.pushPose();
-                    pose.translate(0, i * 1.1F * up, 0);
-                    pose.mulPose(Axis.YP.rotationDegrees(age * 30 + i * 40));
-                    float wide = (2.4F - i * 0.25F) * up;
-                    box(SAND, 0, 0, 0, wide, 1.2F * up, wide);
-                    pose.popPose();
-                }
-                pose.popPose();
-                shockwave(mark, 4.5F, since);
             }
         }
     }
@@ -1254,21 +1258,6 @@ class SandwormRenderer extends EntityRenderer<Sandworm> {
             }
             pose.popPose();
         }
-    }
-
-    private void tail(float t) {
-        float up = ease(t / 12) * (1 - ease((t - 32) / 8));
-        pose.pushPose();
-        pose.mulPose(Axis.YP.rotationDegrees(Sandworm.tailAngle(t)));
-        for (int i = 0; i < 10; i++) {
-            float width = 2.0F - i * 0.13F, y = -1.8F + 2.4F * up;
-            box(HIDE, 0, y, 1.5F + i, width, width, 1.15F);
-            box(VINE, 0, y, 2 + i, width * 1.12F, width * 1.12F, 0.18F);
-            thorn(0, y + width * 0.45F, 1.5F + i, 0, 1.2F - i * 0.06F);
-        }
-        pose.translate(0, -1.8F + 2.4F * up, 11.2F);
-        mace(0.9F);
-        pose.popPose();
     }
 
     // A square beam from one point to another

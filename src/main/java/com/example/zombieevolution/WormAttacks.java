@@ -40,7 +40,7 @@ final class WormAttacks {
 
     static int length(int state) {
         return switch (state) {
-            case TAILSLAM -> 72;
+            case TAILSLAM -> 80;
             case COIL -> 90;
             case ROLL -> 74;
             case CYCLONE -> 96;
@@ -86,9 +86,11 @@ final class WormAttacks {
                         p = o.add(f.scale(-12 * (1 - v))).add(0, 4 + 14 * (1 - v), 0);
                     } else {
                         boolean second = t >= 42;
-                        if (second && marks.size() > 1) {
-                            f = flatDir(o, marks.get(1));
-                            far = Mth.clamp(marks.get(1).subtract(o).horizontalDistance(), 20, 64);
+                        if (marks.size() > 1) {
+                            float turn = ease((t - 38) / 12);
+                            Vec3 aim = marks.get(0).add(marks.get(1).subtract(marks.get(0)).scale(turn));
+                            f = flatDir(o, aim);
+                            far = Mth.clamp(aim.subtract(o).horizontalDistance(), 20, 64);
                         }
                         float local = second ? t - 42 : t - 8;
                         double up = Math.toRadians(105 * ease(local / 14) * (1 - ease((local - 17) / 5)));
@@ -115,7 +117,7 @@ final class WormAttacks {
                 case SLITHER -> { // weaving straight through you
                     double s = (t - 16) * 2.6 - i * 4.6;
                     p = o.add(f.scale(s)).add(r.scale(Math.sin(s * 0.11) * 10 * ease((float) s / 20)))
-                            .add(0, s < 0 ? Math.max(-14, s * 0.8) : 4, 0);
+                            .add(0, Math.max(-14, Math.min(4, 4 + s * 0.8)), 0);
                 }
                 default -> { // TIMBER: stands to its full height, then falls on you
                     double up = Math.toRadians(90 * (1 - ease((t - 36) / 10)));
@@ -197,7 +199,7 @@ final class WormAttacks {
                 case CYCLONE -> t >= WARN + 4 && t <= 92;
                 default -> t >= WARN;
             };
-            if (!live) return hits;
+            if (!live || t > length(state) - 12) return hits;
             double radius = state == TIMBER ? 7.5 : state == TAILSLAM || state == ROLL || state == SLITHER ? 6 : 4.5;
             float damage = state == TIMBER ? 46 : state == COIL ? 16 : state == CYCLONE ? 26 : 32;
             for (int i = state == TAILSLAM ? 7 : 0; i < spine.size(); i++) {
