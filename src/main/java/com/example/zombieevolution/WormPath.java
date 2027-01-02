@@ -5,8 +5,8 @@ import net.minecraft.util.Mth;
 // The Bloom Worm's dive: out of the ground, over, and head first back in. Measured as distance travelled,
 // so the server, the renderer and the cutscene all put every part of the body in the same place
 final class WormPath {
-    static final float BODY = 34; // blocks from the back of the head to the tail
-    private static final int STEPS = 64;
+    static final float BODY = 136; // blocks from the back of the head to the tail
+    private static final int STEPS = 128;
 
     private final float span, height, drop;
     private final float[] travelled = new float[STEPS + 1];

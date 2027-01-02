@@ -108,6 +108,12 @@ public class ZombieBoss {
         BossData saved = source.getServer().overworld().getDataStorage().computeIfAbsent(
                 new SavedData.Factory<>(BossData::new, BossData::load), "zombieevolution_boss");
         BlockPos center = saved.center;
+        if (center == null && saved.pending != null) {
+            BlockPos at = saved.pending;
+            source.sendSuccess(() -> Component.literal("Go to X " + at.getX() + ", Z " + at.getZ()
+                    + ": the arena rises when you get close."), false);
+            return 1;
+        }
         if (center == null) {
             source.sendFailure(Component.literal(saved.spawned
                     ? "This arena was made by an older version, so its position was not saved."
@@ -202,6 +208,12 @@ public class ZombieBoss {
                 && level == level.getServer().overworld() && outsider(event.getEntity(), arenaCenterCache)) {
             event.setCanceled(true);
         }
+    }
+
+    // Built or only chosen, for the other boss to keep clear of
+    static BlockPos site(ServerLevel overworld) {
+        BossData data = data(overworld);
+        return data.center != null ? data.center : data.pending;
     }
 
     // Null until the arena is built
@@ -339,8 +351,18 @@ public class ZombieBoss {
         }
 
         if (saved.center == null) { // build the arena, the Titan stays buried
-            ServerPlayer player = level.players().get(0);
-            BlockPos column = player.blockPosition().offset(80, 0, 0);
+            if (saved.pending == null) { // chosen 150 to 250 blocks away; it rises when someone comes to see
+                saved.pending = Sandworm.farSpot(level, level.players().get(0), Sandworm.site(level));
+                if (saved.pending == null) return;
+                saved.setDirty();
+                event.getServer().getPlayerList().broadcastSystemMessage(Component.literal(
+                        "Something stirs far away, at X " + saved.pending.getX() + ", Z " + saved.pending.getZ()
+                                + "..."), false);
+                return;
+            }
+            BlockPos column = saved.pending;
+            if (level.players().stream().noneMatch(p -> Math.hypot(p.getX() - column.getX(),
+                    p.getZ() - column.getZ()) < 120)) return;
             if (!level.hasChunkAt(column.offset(38, 0, 38)) || !level.hasChunkAt(column.offset(-38, 0, -38))) return;
             BlockPos center = level.getHeightmapPos(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, column);
             while (center.getY() > level.getMinBuildHeight() + 1
@@ -640,6 +662,7 @@ public class ZombieBoss {
         boolean spawned, alive, defeated;
         int size; // which arena was built; 2 is the big one
         BlockPos center; // null until the arena is built
+        BlockPos pending; // where it will rise, once chosen
 
         static BossData load(CompoundTag tag, HolderLookup.Provider registries) {
             BossData data = new BossData();
@@ -648,6 +671,7 @@ public class ZombieBoss {
             data.defeated = tag.getBoolean("defeated");
             data.size = tag.getInt("size");
             if (tag.contains("center")) data.center = BlockPos.of(tag.getLong("center"));
+            if (tag.contains("pending")) data.pending = BlockPos.of(tag.getLong("pending"));
             return data;
         }
 
@@ -658,6 +682,7 @@ public class ZombieBoss {
             tag.putBoolean("defeated", defeated);
             tag.putInt("size", size);
             if (center != null) tag.putLong("center", center.asLong());
+            if (pending != null) tag.putLong("pending", pending.asLong());
             return tag;
         }
     }

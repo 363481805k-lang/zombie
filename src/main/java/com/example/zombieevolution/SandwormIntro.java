@@ -42,8 +42,8 @@ final class SandwormIntro {
     private static final int WALK = 80, LOOK_UP = 125, LOOK_BACK = 150, DIVE = 190, TURN_FRONT = 245, RISE = 285;
     // The drop is 10 seconds (200 ticks) into the song, so this lands it as you get control back
     private static final int MUSIC_START = Sandworm.SCENE_END - 200;
-    private static final double BEHIND = 32, BEYOND = 34; // where it bursts out and where it dives in
-    private static final float HEIGHT = 30;
+    private static final double BEHIND = 70, BEYOND = 80; // where it bursts out and where it dives in
+    private static final float HEIGHT = 100;
 
     private static SimpleSoundInstance theme;
     private static Vec3 ground;
@@ -262,11 +262,11 @@ final class SandwormIntro {
             ZombieBossAnimation.shake(1.2F);
         } else if (time < RISE - 26) { // from far off to the side, the whole of it against the sky
             double p = (time - DIVE - 24) / (double) (RISE - DIVE - 50);
-            aim(spot.add(side.scale(62 - 10 * p)).add(ahead.scale(-6 + 14 * p)).add(0, 7, 0),
-                    spot.add(ahead.scale(-6 + 14 * p)).add(0, 17, 0), time == DIVE + 24);
+            aim(spot.add(side.scale(150 - 20 * p)).add(ahead.scale(-10 + 24 * p)).add(0, 22, 0),
+                    spot.add(ahead.scale(-10 + 24 * p)).add(0, 48, 0), time == DIVE + 24);
             if (time % 14 == 0) play(SoundEvents.RAVAGER_ROAR, 0.5F);
         } else { // close to where it goes in
-            aim(end.add(side.scale(20)).subtract(ahead.scale(12)).add(0, 4, 0), end.add(0, 7, 0), time == RISE - 26);
+            aim(end.add(side.scale(75)).subtract(ahead.scale(45)).add(0, 12, 0), end.add(0, 24, 0), time == RISE - 26);
         }
         if (last < path.length() && worm.show >= path.length()) {
             play(SoundEvents.GENERIC_EXPLODE.value(), 0.4F);
@@ -286,8 +286,8 @@ final class SandwormIntro {
         if (worm == null) return;
         worm.pose(Sandworm.RISE, time - RISE);
         double p = ease((time - RISE) / (float) (Sandworm.SCENE_END - RISE));
-        aim(spot.add(ahead.scale(2 + 9 * p)).add(side.scale(6 - 3 * p)).add(0, 1.2 + p, 0),
-                end.add(0, 5 + 7 * ease((time - RISE) / 22F), 0), time == RISE);
+        aim(spot.add(ahead.scale(2 + 14 * p)).add(side.scale(10 - 4 * p)).add(0, 1.5 + 2 * p, 0),
+                end.add(0, 18 + 34 * ease((time - RISE) / 22F), 0), time == RISE);
         if (time < RISE + 20) burst(mc, end, 40);
         if (time == RISE + 22) {
             play(SoundEvents.WARDEN_ROAR, 0.6F);
