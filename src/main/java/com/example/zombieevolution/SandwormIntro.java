@@ -357,6 +357,10 @@ final class SandwormIntro {
         worm = null;
     }
 
+    static boolean filming() {
+        return scene != null;
+    }
+
     static boolean playing(String name) {
         return theme != null && theme.getLocation().getPath().equals(name);
     }

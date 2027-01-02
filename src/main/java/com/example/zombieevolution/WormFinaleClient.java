@@ -170,7 +170,7 @@ class WormFinaleClient {
         }
     }
 
-    private static boolean cinema() {
+    static boolean cinema() {
         return scene != null;
     }
 

@@ -127,7 +127,7 @@ class ZombieGraphics {
     // In game: small ones in the top corners, on All only, so they stay out of the way
     private static void hud(RenderGuiEvent.Post event) {
         Minecraft mc = Minecraft.getInstance();
-        if (quality != Quality.ALL || mc.options.hideGui || mc.screen != null || WormGutClient.filming()) return;
+        if (quality != Quality.ALL || mc.options.hideGui || mc.screen != null || ZombieCinema.filming()) return;
         GuiGraphics g = event.getGuiGraphics();
         corner(g, "corner", 0, 0, 40);
         corner(g, "corner_tr", g.guiWidth() - 40, 0, 40);

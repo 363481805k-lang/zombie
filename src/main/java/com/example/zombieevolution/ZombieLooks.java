@@ -37,6 +37,7 @@ import net.neoforged.neoforge.common.NeoForge;
 public class ZombieLooks {
     public ZombieLooks(IEventBus modBus) {
         ZombieCutsceneClient.init();
+        ZombieCinema.init();
         ZombieVineRenderer.init();
         ZombieGraphics.init();
         ZombieDeathClient.init();

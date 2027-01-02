@@ -200,10 +200,14 @@ final class WormAttacks {
                 default -> t >= WARN;
             };
             if (!live || t > length(state) - 12) return hits;
-            double radius = state == TIMBER ? 7.5 : state == TAILSLAM || state == ROLL || state == SLITHER ? 6 : 4.5;
+            double radius = state == TIMBER ? 5.5 : state == TAILSLAM || state == ROLL || state == SLITHER ? 4.5 : 3.5;
             float damage = state == TIMBER ? 46 : state == COIL ? 16 : state == CYCLONE ? 26 : 32;
             for (int i = state == TAILSLAM ? 7 : 0; i < spine.size(); i++) {
-                hits.add(new Hit(spine.get(i), radius, damage, 0.8));
+                Vec3 here = spine.get(i), next = spine.get(Math.min(i + 1, spine.size() - 1));
+                int steps = Math.max(1, (int) Math.ceil(here.distanceTo(next) / 2));
+                for (int k = 0; k < steps; k++) { // the whole length between two joints, not just the joints
+                    hits.add(new Hit(here.lerp(next, k / (double) steps), radius, damage, 0.8));
+                }
             }
             if (state == COIL && t == 78) hits.add(new Hit(marks.get(0), 8, 34, 1.2));
         } else if (state == PETALS) {

@@ -71,6 +71,9 @@ public class ZombieBlocks {
     static final DeferredBlock<Block> ROOT_SOIL = BLOCKS.register("root_soil",
             () -> new Block(Properties.of().strength(0.6F).sound(SoundType.ROOTED_DIRT)));
 
+    static final DeferredBlock<Block> CHARRED_MOSS = BLOCKS.register("charred_moss",
+            () -> new Block(Properties.of().strength(0.6F).sound(SoundType.MOSS)));
+
     static final java.util.List<DeferredBlock<Block>> GROUND_VINES = java.util.stream.IntStream.range(0, 3)
             .mapToObj(i -> BLOCKS.<Block>register("grasping_vine_" + i, () -> new Block(Properties.of()
                     .noCollission().noOcclusion().instabreak().sound(SoundType.VINE)))).toList();

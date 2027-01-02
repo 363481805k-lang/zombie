@@ -104,7 +104,7 @@ class WormGutClient {
         } else if (scene.kind() == WormGut.FALL) {
             stomach = mid;
             body(you, new Vec3(1, 0, 0), time < 75);
-            Vec3 blade = new Vec3(mid.x + 2.35, Math.max(you.y + 1, mid.y + 8), mid.z);
+            Vec3 blade = new Vec3(mid.x + 2.35, Math.max(you.y + 1, mid.y + 11), mid.z);
             if (time < 40) { // looking down the throat after you
                 aim(new Vec3(mid.x - 1.4, you.y + 3.5, mid.z), you.add(0, 0.5, 0), time == 0, 0.12);
             } else if (time < 75) { // the stab
@@ -125,17 +125,43 @@ class WormGutClient {
             Vec3 across = new Vec3(-in.z, 0, in.x);
             double p = smooth(time / (double) scene.length());
             body(core.add(in.scale(3)).add(across.scale(2.5)), in.scale(-1), false);
-            aim(core.add(in.scale(5.8 - 1.5 * p)).add(across.scale(2.5 * (0.5 - p))).add(0, 1.5 + 2 * p, 0),
-                    core.add(0, 2.3, 0), time == 0, time > 55 ? 0.15 : 0.03);
-        } else { // it burns, and the camera circles while it goes down
+            aim(core.add(in.scale(5.8 - 1.5 * p)).add(across.scale(2.5 * (0.5 - p))).add(0, 1.8 + 3 * p, 0),
+                    core.add(0, 4.3, 0), time == 0, time > 80 ? 0.15 : 0.03);
+        } else { // the death of it, in six shots
             body(start, away.scale(-1), false);
-            double turn = Math.atan2(away.z, away.x) + time * 0.012;
-            if (time >= 70 && time < 100) { // from the sand, looking up at it writhing
-                aim(worm.add(Math.cos(turn) * 13, 2, Math.sin(turn) * 13), worm.add(0, 10, 0), time == 70, 0.25);
-            } else {
-                double far = 22 + time * 0.06;
-                aim(worm.add(Math.cos(turn) * far, 9 + time * 0.04, Math.sin(turn) * far),
-                        worm.add(0, time < 100 ? 8 : 2, 0), time == 0 || time == 100, time < 140 ? 0.15 : 0);
+            double face = Math.atan2(away.z, away.x);
+            var random = mc.level.getRandom();
+            for (int i = 0; i < 8; i++) { // ash falling over everything
+                mc.level.addAlwaysVisibleParticle(net.minecraft.core.particles.ParticleTypes.WHITE_ASH, true,
+                        worm.x + (random.nextDouble() - 0.5) * 50, worm.y + random.nextDouble() * 25,
+                        worm.z + (random.nextDouble() - 0.5) * 50, 0, -0.05, 0);
+            }
+            if (time < 50) { // wide and low, creeping in as it catches
+                double p = smooth(time / 50.0), far = 48 - 10 * p;
+                aim(worm.add(Math.cos(face - 0.5) * far, 6, Math.sin(face - 0.5) * far),
+                        worm.add(0, 9 + 2 * p, 0), time == 0, 0.04);
+            } else if (time < 110) { // round it as it thrashes, all of it in view
+                double turn = face + 0.6 + (time - 50) * 0.014;
+                aim(worm.add(Math.cos(turn) * 36, 12 + (time - 50) * 0.1, Math.sin(turn) * 36),
+                        worm.add(0, 10, 0), time == 50, 0.12);
+            } else if (time < 170) { // far off: a pillar of fire over the sand
+                double p = smooth((time - 110) / 60.0), far = 62 + 16 * p;
+                aim(worm.add(Math.cos(face + 0.3) * far, 10 + 22 * p, Math.sin(face + 0.3) * far),
+                        worm.add(0, 10, 0), time == 110, 0.06);
+            } else if (time < 222) { // drifting in for the last of its life
+                double p = smooth((time - 170) / 50.0), far = 52 - 16 * p;
+                aim(worm.add(Math.cos(face) * far, 14, Math.sin(face) * far),
+                        worm.add(0, 10 - p, 0), time == 170, 0.1 + 0.3 * p);
+            } else if (time < 300) { // along the fallen body
+                Vec3 near = away.scale(-1);
+                double p = smooth((time - 222) / 78.0);
+                Vec3 spot = worm.add(side.scale(28 - 50 * p));
+                aim(spot.add(near.scale(34)).add(0, 14 + 4 * p, 0), spot.add(side.scale(-4)).add(0, 1, 0),
+                        time == 222, time < 250 ? 0.35 * (250 - time) / 28.0 : 0);
+            } else { // and up, to see the whole length of it
+                double p = smooth((time - 300) / 60.0);
+                aim(worm.add(away.scale(-(40 + 35 * p))).add(side.scale(-10 * p)).add(0, 22 + 40 * p, 0),
+                        worm.add(0, 1, 0), time == 300, 0);
             }
         }
     }
@@ -190,9 +216,13 @@ class WormGutClient {
         double dark = scene.kind() == WormGut.EATEN ? smooth((now - end + 8) / 8)
                 : Math.max(1 - smooth(now / 8), scene.kind() == WormGut.BURNING ? smooth((now - end + 10) / 10) : 0);
         if (dark > 0) g.fill(0, 0, w, h, (int) (255 * Math.min(1, dark)) << 24);
+        if (scene.kind() == WormGut.BURNING && now >= 216 && now < 236) { // the white flash as it goes
+            double white = Math.min(smooth((now - 216) / 3), smooth((236 - now) / 14));
+            g.fill(0, 0, w, h, (int) (255 * white) << 24 | 0xFFFFFF);
+        }
         String title = scene.kind() == WormGut.EATEN ? (now > 60 ? "\u00a74SWALLOWED" : null)
                 : scene.kind() == WormGut.FALL ? (now > 145 ? "\u00a76FIND THE CORE" : null)
-                : scene.kind() == WormGut.BURNING && now > 130 ? "\u00a76THE BLOOM WORM FALLS" : null;
+                : scene.kind() == WormGut.BURNING && now > 300 ? "\u00a76THE BLOOM WORM FALLS" : null;
         if (title != null) {
             g.pose().pushPose();
             g.pose().translate(w / 2F, h * 0.72F, 0);

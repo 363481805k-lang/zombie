@@ -278,7 +278,7 @@ class ZombieBossMoves {
         Vec3 spot = m.spots.get(0);
         if (m.age < 20) {
             m.boss.getNavigation().stop();
-            if (m.age % 3 == 0) circle(level, RED, spot, 5, 40);
+            if (m.age % 3 == 0) circle(level, RED, spot, 6, 48);
             return true;
         }
         if (m.age == 20) {
@@ -299,7 +299,7 @@ class ZombieBossMoves {
         level.sendParticles(ParticleTypes.EXPLOSION_EMITTER, at.x, at.y + 0.5, at.z, 1, 0, 0, 0, 0);
         ZombieBossAttacks.ring(m.boss, at, 7, 2.4F);
         for (ServerPlayer p : m.targets) {
-            if (flat(p.position(), at) < 5 && Math.abs(p.getY() - at.y) < 3) {
+            if (flat(p.position(), at) < 6 && Math.abs(p.getY() - at.y) < 3) {
                 hit(level, m, p, 14, false); // the leap slam
                 knock(p, at, 1.2);
             }
@@ -333,7 +333,11 @@ class ZombieBossMoves {
             double angle = Math.atan2(p.getZ() - m.origin.z, p.getX() - m.origin.x) - m.start;
             double turn = angle - Math.floor(angle / (Math.PI * 2)) * Math.PI * 2;
             // jumping clears it
-            if (turn >= before && turn < now && flat(p.position(), m.origin) < 29.5
+            double out = flat(p.position(), m.origin);
+                double arm = Math.asin(Math.min(1, 1.3 / Math.max(1.3, out))); // the arm is thick, not a line
+                boolean reached = turn >= before - arm && turn < now + arm
+                        || since == 1 && turn > Math.PI * 2 - arm;
+                if (reached && out < 29.5
                     && p.getY() < m.origin.y + 0.7 && once(m, "s" + p.getId())) {
                 hit(level, m, p, 7, true);
                 knock(p, m.origin, 1.2);

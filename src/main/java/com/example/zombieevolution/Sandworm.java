@@ -124,7 +124,7 @@ public class Sandworm extends Monster {
     private static final DeferredRegister<EntityType<?>> TYPES =
             DeferredRegister.create(Registries.ENTITY_TYPE, ZombieEvolution.MODID);
     static final DeferredHolder<EntityType<?>, EntityType<Sandworm>> TYPE = TYPES.register("sandworm",
-            () -> EntityType.Builder.<Sandworm>of(Sandworm::new, MobCategory.MONSTER).sized(20.0F, 30.0F)
+            () -> EntityType.Builder.<Sandworm>of(Sandworm::new, MobCategory.MONSTER).sized(2.0F, 2.0F)
                     .clientTrackingRange(10).build("sandworm"));
 
     private static final EntityDataAccessor<Integer> STATE =
@@ -152,6 +152,7 @@ public class Sandworm extends Monster {
     private boolean fromTemple;
     private int empty, lastMove, sporeWait, cloudTime;
     private WormGut gut; // it has swallowed its killer
+    private WormPart[] parts; // the hitbox: a string of boxes that follows the body
     private boolean burned;
     private int previewLeft; // /cutscene bloomworm start: ticks until this stand-in vanishes
     private int frenzy; // ticks of frenzy left, after you get out of its mouth
@@ -737,7 +738,7 @@ public class Sandworm extends Monster {
             if (part[1] < Math.min(0, b.y - a.y) - 2) continue;
             Vec3 middle = a.add(forward.scale(part[0])).add(0, part[1], 0);
             for (LivingEntity player : victims(level)) {
-                if (player.position().add(0, 1, 0).distanceToSqr(middle) < radius * radius && !struck.contains(player.getUUID())
+                if (player.position().add(0, 1, 0).distanceToSqr(middle) < 5 * 5 && !struck.contains(player.getUUID())
                         && strike(player, damage * 0.7F)) {
                     struck.add(player.getUUID());
                     fling(player, forward.scale(1.4).add(0, 0.7, 0));
@@ -783,6 +784,7 @@ public class Sandworm extends Monster {
         stateTime++;
         // the animation keeps pace with the faster attacks
         if (level().isClientSide() && entityData.get(FRENZIED) && tickCount % 2 == 0) stateTime++;
+        if (getId() > 0) placeParts(); // not the cutscene's stand-in
         setDeltaMovement(Vec3.ZERO);
         // burning shows as flames and smoke; not while it is out of sight
         if (level() instanceof ServerLevel level && isOnFire() && tickCount % 4 == 0
@@ -858,9 +860,8 @@ public class Sandworm extends Monster {
         if (enraged() && tickCount % 40 == 0) playOblivion(level); // also for anyone who comes back
         if (sporeWait > 0) sporeWait--;
         tickCloud(level);
-        entityData.set(FRENZIED, frenzy > 0);
-        if (frenzy > 0 && state() != EMERGE && state() != CINEMA) {
-            frenzy--;
+        entityData.set(FRENZIED, enraged()); // mad for the rest of the fight: everything runs faster
+        if (enraged() && state() != EMERGE && state() != CINEMA) {
             if (tickCount % 4 == 0) level.sendParticles(ParticleTypes.ANGRY_VILLAGER,
                     getX(), getY() + 18, getZ(), 6, 5, 5, 5, 0);
             if (tickCount % 2 == 0 && stateTime > 0) { // an extra step every other tick: 1.5 times as fast
@@ -1175,7 +1176,8 @@ public class Sandworm extends Monster {
     // Head up and catching its breath: the time to hit it
     private void rest(ServerLevel level, ServerPlayer prey, int t, boolean angry) {
         face(prey);
-        if (t >= (enraged() ? 100 : angry ? 160 : 220)) { // 8 or 11 seconds, then one last attack from up here
+        // 3 seconds, or 2 when mad. A mad worm counts 1.5 ticks per tick, so 60 takes it 2 seconds
+        if (t >= 60) {
             if (getHealth() < getMaxHealth() * 0.4F && sporeWait <= 0) {
                 change(SPORES);
             } else if (random.nextInt(5) == 0) { // now and then one of the old ones
@@ -1309,7 +1311,7 @@ public class Sandworm extends Monster {
     }
 
     private boolean strike(LivingEntity victim, float damage) {
-        if (!victim.hurt(damageSources().mobAttack(this), damage * POWER * (enraged() ? 1.35F : 1))) return false;
+        if (!victim.hurt(damageSources().mobAttack(this), damage * POWER)) return false;
         fling(victim, new Vec3(0, 0.4, 0)); // everything shoves; some attacks then aim their own
         return true;
     }
@@ -1712,6 +1714,94 @@ public class Sandworm extends Monster {
         gut.preview = true;
     }
 
+    @Override
+    public boolean isMultipartEntity() {
+        return true;
+    }
+
+    @Override
+    public net.neoforged.neoforge.entity.PartEntity<?>[] getParts() {
+        if (parts == null) {
+            parts = new WormPart[32];
+            for (int i = 0; i < parts.length; i++) parts[i] = new WormPart(this, i == 0 ? 8 : 5.5F);
+            for (int i = 0; i < parts.length; i++) parts[i].setId(getId() + i + 1);
+        }
+        return parts;
+    }
+
+    @Override
+    public void setId(int id) {
+        super.setId(id);
+        if (parts != null) {
+            for (int i = 0; i < parts.length; i++) parts[i].setId(id + i + 1);
+        }
+    }
+
+    @Override
+    public boolean isPickable() {
+        return false; // only the parts can be hit
+    }
+
+    @Override
+    public net.minecraft.world.phys.AABB getBoundingBoxForCulling() {
+        return getBoundingBox().inflate(100);
+    }
+
+    // Lays the boxes along the body as it is drawn
+    private void placeParts() {
+        getParts();
+        java.util.List<Vec3> spine = spine();
+        for (int i = 0; i < parts.length; i++) {
+            WormPart part = parts[i];
+            Vec3 at = position().add(0, -60, 0); // under the sand: nothing to hit
+            if (!spine.isEmpty()) { // spaced evenly between the points, so there are no gaps to swing through
+                double spot = i * (spine.size() - 1) / (double) (parts.length - 1);
+                int from = (int) spot;
+                at = spine.get(from).lerp(spine.get(Math.min(from + 1, spine.size() - 1)), spot - from);
+            }
+            part.xo = part.xOld = part.getX();
+            part.yo = part.yOld = part.getY();
+            part.zo = part.zOld = part.getZ();
+            part.setPos(at.x, at.y - part.getBbHeight() / 2, at.z);
+        }
+    }
+
+    // The middle of the body, head first
+    private java.util.List<Vec3> spine() {
+        int state = state();
+        java.util.List<Vec3> points = new java.util.ArrayList<>();
+        if (state == CINEMA || state == TUNNEL || state == MARK || isInvisible() || gut != null) return points;
+        if (WormAttacks.body(state)) {
+            return marks().isEmpty() ? points : WormAttacks.spine(state, stateTime, position(), marks());
+        }
+        float[] dive = dive(state);
+        if (dive != null) {
+            if (stateTime >= dive[0]) {
+                Vec3 from = from(), way = goal().subtract(from).multiply(1, 0, 1).normalize();
+                WormPath path = path(from, goal(), dive[2]);
+                float s = (path.length() + WormPath.BODY) * Math.min(1, (stateTime - dive[0]) / dive[1]);
+                for (int i = 0; i <= 26; i++) {
+                    float[] p = path.at(s - i * WormPath.BODY / 26);
+                    if (p[1] > -4) points.add(from.add(way.scale(p[0])).add(0, p[1], 0));
+                }
+                return points;
+            }
+            if (buried()) return points;
+        }
+        // the resting arch: the same curve the renderer draws
+        float y = state == REST ? 1.8F : 3.2F, z = state == REST ? 5 : 4;
+        float sunk = state == EMERGE ? 14 * Math.max(0, 1 - stateTime / 45F)
+                : state == RISE ? 14 * Math.max(0, 1 - stateTime / 13F) : 0;
+        Vec3 ahead = Vec3.directionFromRotation(0, yBodyRot);
+        for (int i = 0; i <= 26; i++) {
+            float k = 1 - i / 26F, r = 1 - k;
+            float pz = r * r * -5 + 2 * r * k * -4 + k * k * z;
+            float py = r * r * -3 + 2 * r * k * 8 + k * k * y - sunk;
+            if (py > -0.5F) points.add(position().add(ahead.scale((pz - 4) * 6.8)).add(0, py * 6.8, 0));
+        }
+        return points;
+    }
+
     // The player ran out of time: the fight goes on with a quarter of its health
     void escapedGut() {
         setInvulnerable(false);
@@ -1732,6 +1822,7 @@ public class Sandworm extends Monster {
     // Despawned without dying (peaceful, or everyone left): the temple can call it again
     @Override
     public void remove(RemovalReason reason) {
+        if (gut != null && reason.shouldDestroy() && level() instanceof ServerLevel here) gut.dropSword(this, here);
         if (fromTemple && reason.shouldDestroy() && !isDeadOrDying() && level() instanceof ServerLevel level) {
             Lair data = lair(level);
             data.spawned = false;

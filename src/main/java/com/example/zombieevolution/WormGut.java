@@ -44,7 +44,12 @@ import net.neoforged.neoforge.event.level.BlockEvent;
 // The last act: the dying worm swallows its killer, who has to burn it from the inside
 class WormGut {
     private static final String SEAT = "bloomGutSeat", SWORD = "bloomGutSword";
-    private static final int STAB = 40, LAND = 170, TIME = 20 * 15, LIT = 100, BURN = 200, COLLAPSE = 100;
+    private static final int STAB = 40, LAND = 170, TIME = 20 * 90, ACROSS = 27, HIGH = 9, LIT = 130, BURN = 360, COLLAPSE = 220;
+    private static final int CELL = 16, FLOAT = 2; // room spacing, and how high the core hangs
+    private static final String RELIC = "bloomRelic";
+    // where the vines that hold the core are rooted, seen from the spot under it
+    private static final double[][] ANCHORS = {{6, 8, 6}, {-6, 8, 6}, {6, 8, -6}, {-6, 8, -6},
+            {7, 3, 2}, {-7, 4, -2}, {2, 4, 7}, {-2, 3, -7}};
     private static final String REMAINS = "bloomRemains", LAND_AT = "bloomLand";
     private static final Map<UUID, WormGut> inside = new HashMap<>();
     static final int EATEN = 0, FALL = 1, BURNING = 2, CORE = 3; // the filmed parts
@@ -68,11 +73,12 @@ class WormGut {
     private int wormId;
 
     private void film(ServerPlayer player, int kind, int length) {
-        PacketDistributor.sendToPlayer(player, new Scene(kind, length, wormId, kind == CORE ? core : base));
+        PacketDistributor.sendToPlayer(player, new Scene(kind, length, wormId, kind == CORE ? core : land));
     }
 
     private UUID victim;
     private BlockPos base, core; // middle of the stomach floor, and the thing to burn
+    private BlockPos land; // bottom of the throat, out at the edge: the way to the core starts here
     private Vec3 back; // where the player was when it swallowed them
     private ItemStack sword = ItemStack.EMPTY; // taken from the player, stuck in the wall
     private Entity seat, blade;
@@ -100,7 +106,17 @@ class WormGut {
             if (gut.t >= LAND && gut.lit == 0 && e.getEntity() instanceof ServerPlayer player
                     && Math.abs(e.getPos().getX() - gut.core.getX()) <= 1
                     && Math.abs(e.getPos().getZ() - gut.core.getZ()) <= 1
-                    && e.getPos().getY() - gut.core.getY() <= 3) gut.ignite(player);
+                    && e.getPos().getY() - gut.core.getY() <= 5) gut.ignite(player);
+        });
+        NeoForge.EVENT_BUS.addListener((PlayerInteractEvent.EntityInteract e) -> {
+            if (!e.getTarget().getTags().contains(RELIC) || !(e.getEntity() instanceof ServerPlayer player)) return;
+            e.setCanceled(true);
+            pull(e.getTarget(), player);
+        });
+        NeoForge.EVENT_BUS.addListener((net.neoforged.neoforge.event.entity.player.AttackEntityEvent e) -> {
+            if (!e.getTarget().getTags().contains(RELIC) || !(e.getEntity() instanceof ServerPlayer player)) return;
+            e.setCanceled(true);
+            pull(e.getTarget(), player);
         });
     }
 
@@ -139,7 +155,7 @@ class WormGut {
     private void enter(ServerLevel level, ServerPlayer player) {
         WormGut gut = this;
         film(player, FALL, LAND);
-        Vec3 top = Vec3.atBottomCenterOf(gut.base).add(1.5, 26, 0);
+        Vec3 top = Vec3.atBottomCenterOf(gut.land).add(1.5, 26, 0);
         player.teleportTo(level, top.x, top.y, top.z, -90, 20); // facing the wall
         gut.seat = EntityType.ARMOR_STAND.create(level);
         gut.seat.moveTo(top.x, top.y, top.z);
@@ -187,11 +203,11 @@ class WormGut {
             fall(level, player);
         } else if (t == LAND) {
             dropSeat(player);
-            Vec3 floor = Vec3.atBottomCenterOf(base.above());
+            Vec3 floor = Vec3.atBottomCenterOf(land.above());
             player.teleportTo(level, floor.x, floor.y, floor.z, player.getYRot(), 0);
             player.resetFallDistance();
             sound(player, SoundEvents.SLIME_BLOCK_FALL, 0.6F);
-            player.displayClientMessage(Component.literal("\u00a76Find the core and right-click it to burn it!"), false);
+            player.displayClientMessage(Component.literal("\u00a76Search its guts for the chamber of the core, then right-click it! Follow the heartbeat."), false);
         } else if (t >= LAND + TIME) {
             release(level, player);
             player.displayClientMessage(Component.literal("\u00a7cThe worm spits you back out!"), false);
@@ -201,11 +217,11 @@ class WormGut {
             player.displayClientMessage(
                     Component.literal("\u00a7eBurn the core: " + (LAND + TIME - t + 19) / 20 + "s"), true);
             if (t % 20 == 0) { // its heartbeat leads you to it
-                level.playSound(null, core, SoundEvents.WARDEN_HEARTBEAT, SoundSource.HOSTILE, 2, 1);
+                level.playSound(null, core, SoundEvents.WARDEN_HEARTBEAT, SoundSource.HOSTILE, 3, 1); // loud enough to follow through the walls
             }
             if (t % 5 == 0) {
                 level.sendParticles(ParticleTypes.HEART,
-                        core.getX() + 0.5, core.getY() + 3.5, core.getZ() + 0.5, 1, 0.2, 0.2, 0.2, 0);
+                        core.getX() + 0.5, core.getY() + 5.5, core.getZ() + 0.5, 1, 0.2, 0.2, 0.2, 0);
             }
         }
     }
@@ -223,10 +239,10 @@ class WormGut {
         }
         seat.setPos(seat.getX(), y, seat.getZ());
         if (t == STAB) stab(level, player);
-        if (t >= STAB && y > base.getY() + 7) { // below this the sword stays stuck and you slide on
-            if (blade != null) blade.setPos(base.getX() + 2.85, y + 1, base.getZ() + 0.5);
+        if (t >= STAB && y > base.getY() + 10) { // below this the sword stays stuck and you slide on
+            if (blade != null) blade.setPos(land.getX() + 2.85, y + 1, land.getZ() + 0.5);
             level.sendParticles(ParticleTypes.DAMAGE_INDICATOR,
-                    base.getX() + 2.85, y + 1, base.getZ() + 0.5, 3, 0.1, 0.3, 0.2, 0.05);
+                    land.getX() + 2.85, y + 1, land.getZ() + 0.5, 3, 0.1, 0.3, 0.2, 0.05);
             if (t % 4 == 0) sound(player, SoundEvents.SLIME_BLOCK_BREAK, 0.7F);
         }
     }
@@ -247,7 +263,7 @@ class WormGut {
         tag.put("item", shown.save(level.registryAccess()));
         tag.putInt("teleport_duration", 2);
         blade.load(tag);
-        blade.setPos(base.getX() + 2.85, seat.getY() + 1, base.getZ() + 0.5);
+        blade.setPos(land.getX() + 2.85, seat.getY() + 1, land.getZ() + 0.5);
         blade.addTag(SWORD);
         level.addFreshEntity(blade);
     }
@@ -263,23 +279,32 @@ class WormGut {
     private void coreBurns(ServerLevel level, ServerPlayer player) {
         lit++;
         double grow = Math.min(1, lit / 60.0);
-        level.sendParticles(ParticleTypes.FLAME, core.getX() + 0.5, core.getY() + 2, core.getZ() + 0.5,
+        level.sendParticles(ParticleTypes.FLAME, core.getX() + 0.5, core.getY() + 2 + FLOAT, core.getZ() + 0.5,
                 (int) (4 + 30 * grow), 1.8 * grow, 1.2 * grow, 1.8 * grow, 0.02);
-        level.sendParticles(ParticleTypes.LARGE_SMOKE, core.getX() + 0.5, core.getY() + 3.5, core.getZ() + 0.5,
+        level.sendParticles(ParticleTypes.LARGE_SMOKE, core.getX() + 0.5, core.getY() + 3.5 + FLOAT, core.getZ() + 0.5,
                 (int) (10 * grow), 1.5, 0.6, 1.5, 0.02);
+        // the fire runs in along every vine
+        double reach = Math.max(0, 1 - lit / 70.0);
+        for (double[] a : ANCHORS) {
+            Vec3 from = Vec3.atBottomCenterOf(core).add(0, 2.5 + FLOAT, 0);
+            Vec3 at = from.lerp(Vec3.atBottomCenterOf(core).add(a[0], a[1], a[2]), lit < 70 ? 1 - reach : lit % 20 / 20.0);
+            level.sendParticles(ParticleTypes.FLAME, at.x, at.y, at.z, 6, 0.15, 0.15, 0.15, 0.01);
+        }
         if (lit % 10 == 0) sound(player, SoundEvents.BLAZE_BURN, 0.6F);
-        if (lit == 55) { // charred black
+        if (lit == 80) { // charred black
             for (Entity part : sculpture(level)) {
                 if (!(part instanceof Display.BlockDisplay)) continue;
                 CompoundTag tag = part.saveWithoutId(new CompoundTag());
-                tag.put("block_state", NbtUtils.writeBlockState(Blocks.BLACKSTONE.defaultBlockState()));
+                tag.put("block_state", NbtUtils.writeBlockState(ZombieBlocks.CHARRED_MOSS.get().defaultBlockState()));
                 part.load(tag);
             }
             sound(player, SoundEvents.WARDEN_DEATH, 0.7F);
         }
         if (lit >= LIT) {
-            if (!preview) sword = ItemStack.EMPTY; // it stays in the worm
+            ItemStack stuck = preview ? ItemStack.EMPTY : sword; // it stays in the worm until the body is down
+            if (!preview) sword = ItemStack.EMPTY;
             release(level, player);
+            sword = stuck;
             player.displayClientMessage(Component.literal("\u00a76The core is on fire!"), false);
             burn = 1;
             film(player, BURNING, BURN);
@@ -315,60 +340,112 @@ class WormGut {
     private void burning(Sandworm worm, ServerLevel level) {
         burn++;
         worm.setRemainingFireTicks(40);
+        var random = level.getRandom();
+        Vec3 at = worm.position();
+        if (burn < COLLAPSE) { // the fire climbs it from the sand to the teeth
+            double high = 2 + 18 * Math.min(1, burn / 150.0);
+            for (int i = 0; i < 6; i++) {
+                Vec3 spot = at.add((random.nextDouble() - 0.5) * 7, random.nextDouble() * high,
+                        (random.nextDouble() - 0.5) * 7);
+                fx(level, ParticleTypes.FLAME, spot, 14, 0.8, 0.05);
+                if (i % 2 == 0) fx(level, ParticleTypes.LARGE_SMOKE, spot.add(0, 2, 0), 5, 1, 0.03);
+                if (burn > 90 && i == 1) fx(level, ParticleTypes.LAVA, spot, 6, 0.5, 0.1);
+            }
+            if (burn % 4 == 0) fx(level, ParticleTypes.CAMPFIRE_SIGNAL_SMOKE, at.add(0, high + 2, 0), 3, 2, 0.01);
+            for (int burst : new int[] {40, 80, 115, 145, 170, 190, 205}) { // it bursts open, faster and faster
+                if (burn != burst) continue;
+                Vec3 spot = at.add((random.nextDouble() - 0.5) * 5, 3 + random.nextDouble() * high,
+                        (random.nextDouble() - 0.5) * 5);
+                fx(level, ParticleTypes.EXPLOSION_EMITTER, spot, 1, 0, 0);
+                fx(level, ParticleTypes.FLAME, spot, 120, 0.5, 0.45);
+                fx(level, ParticleTypes.LAVA, spot, 40, 1.5, 0.2);
+                level.playSound(null, worm.blockPosition(), SoundEvents.GENERIC_EXPLODE.value(), SoundSource.HOSTILE,
+                        5, 0.5F + random.nextFloat() * 0.3F);
+            }
+            if (burn == 10 || burn == 100 || burn == 175) {
+                level.playSound(null, worm.blockPosition(), SoundEvents.ENDER_DRAGON_GROWL, SoundSource.HOSTILE, 5,
+                        burn == 175 ? 0.5F : 0.7F);
+            }
+            if (burn % 24 == 0 && burn < 200) {
+                level.playSound(null, worm.blockPosition(), SoundEvents.WARDEN_HEARTBEAT, SoundSource.HOSTILE, 5, 0.6F);
+            }
+        }
+        if (burn == COLLAPSE - 2) {
+            fx(level, ParticleTypes.FLASH, at.add(0, 9, 0), 4, 2, 0);
+            level.playSound(null, worm.blockPosition(), SoundEvents.ENDER_DRAGON_DEATH, SoundSource.HOSTILE, 5, 0.6F);
+        }
         if (burn == COLLAPSE) collapse(worm, level);
         drop(worm, level);
-        if (burn < COLLAPSE) level.sendParticles(ParticleTypes.FLAME, worm.getX(), worm.getY() + 8, worm.getZ(), 80, 2.5, 7, 2.5, 0.03);
-        if (burn < COLLAPSE) level.sendParticles(ParticleTypes.LARGE_SMOKE, worm.getX(), worm.getY() + 10, worm.getZ(), 30, 3, 7, 3, 0.02);
-        if (burn % 10 == 0) {
+        if (burn == BURN - 60) { // the last embers go out, leaving only charred moss
+            for (Entity piece : remains(worm, level)) {
+                if (!piece.getPersistentData().getBoolean("bloomCool")) continue;
+                CompoundTag tag = piece.saveWithoutId(new CompoundTag());
+                tag.put("block_state", NbtUtils.writeBlockState(ZombieBlocks.CHARRED_MOSS.get().defaultBlockState()));
+                piece.load(tag);
+            }
+            level.playSound(null, worm.blockPosition(), SoundEvents.FIRE_EXTINGUISH, SoundSource.HOSTILE, 4, 0.5F);
+        }
+        if (burn % 10 == 0 && burn < COLLAPSE) {
             level.playSound(null, worm.blockPosition(), SoundEvents.BLAZE_SHOOT, SoundSource.HOSTILE, 4, 0.6F);
         }
         if (burn >= BURN) {
             over = true;
             ServerPlayer player = level.getServer().getPlayerList().getPlayer(victim);
-            if (preview) remains(worm, level).forEach(Entity::discard); // nothing is left behind
-            else worm.burnedToDeath(player);
+            if (preview) {
+                remains(worm, level).forEach(Entity::discard); // nothing is left behind
+            } else {
+                plant(worm, level);
+                worm.burnedToDeath(player);
+            }
         }
     }
 
-    // The body comes apart: charred lengths of it, ribs showing, head first in a ring of teeth
+    // Seen from far off too: ordinary particles stop at 32 blocks
+    private static void fx(ServerLevel level, net.minecraft.core.particles.SimpleParticleType type, Vec3 at,
+            int count, double spread, double speed) {
+        for (ServerPlayer player : level.players()) {
+            level.sendParticles(player, type, true, at.x, at.y, at.z, count, spread, spread, spread, speed);
+        }
+    }
+
+    // The body comes apart along its whole length and lies there as charred moss
     private void collapse(Sandworm worm, ServerLevel level) {
         worm.setInvisible(true);
         Vec3 away = worm.position().subtract(back).multiply(1, 0, 1);
         away = away.length() < 1 ? new Vec3(0, 0, 1) : away.normalize();
         Vec3 along = new Vec3(-away.z, 0, away.x); // lies side on to where you stand
-        Quaternionf face = new Quaternionf().rotationY((float) Math.atan2(along.x, along.z));
         var random = level.getRandom();
-        for (int i = 0; i < 12; i++) {
-            float size = 4.2F - i * 0.25F;
-            Vec3 spot = worm.position().add(along.scale((5 - i) * 2.4)).add(away.scale(Math.sin(i * 0.7) * 2.5));
+        Block moss = ZombieBlocks.CHARRED_MOSS.get();
+        for (int i = 0; i < 28; i++) {
+            float size = Math.max(1.6F, 4.4F - i * 0.1F);
+            double bend = (i - 13) * 0.35;
+            Vec3 spot = worm.position().add(along.scale((13 - i) * 3)).add(away.scale(Math.sin(bend) * 5));
             double ground = level.getHeightmapPos(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES,
                     BlockPos.containing(spot)).getY() - 0.3;
-            Vec3 high = new Vec3(spot.x, ground + 16 - i, spot.z);
-            float lean = (random.nextFloat() - 0.5F) * 0.4F;
-            Block[] char_ = {Blocks.COAL_BLOCK, Blocks.DRIED_KELP_BLOCK, Blocks.MOSS_BLOCK,
-                    Blocks.MOSSY_COBBLESTONE, Blocks.BLACK_CONCRETE_POWDER, Blocks.MOSS_BLOCK};
-            // a sagging core, heaped with clumps of charred moss
-            chunk(level, high, ground, face, Blocks.DRIED_KELP_BLOCK,
-                    0, size * 0.25F, 0, size * 0.8F, size * 0.5F, 2.4F, lean);
-            for (int n = 0; n < 9; n++) {
-                float lump = size * (0.2F + random.nextFloat() * 0.25F);
-                chunk(level, high, ground, face, char_[random.nextInt(char_.length)],
+            Vec3 high = new Vec3(spot.x, ground + 6 + Math.max(0, 14 - i), spot.z);
+            Vec3 way = along.subtract(away.scale(Math.cos(bend) * 0.58));
+            Quaternionf face = new Quaternionf().rotationY((float) Math.atan2(way.x, way.z));
+            float lean = (random.nextFloat() - 0.5F) * 0.3F;
+            chunk(level, high, ground, face, moss, 0, size * 0.25F, 0, size * 0.85F, size * 0.55F, 3.6F, lean);
+            for (int n = 0; n < 5; n++) {
+                float lump = size * (0.22F + random.nextFloat() * 0.25F);
+                boolean ember = n == 0;
+                Entity piece = chunk(level, high, ground, face, ember ? Blocks.MAGMA_BLOCK : moss,
                         (random.nextFloat() - 0.5F) * size * 0.8F,
-                        size * (0.15F + random.nextFloat() * 0.4F),
-                        (random.nextFloat() - 0.5F) * 2.4F,
+                        size * (0.2F + random.nextFloat() * 0.4F),
+                        (random.nextFloat() - 0.5F) * 3F,
                         lump, lump * 0.7F, lump, (random.nextFloat() - 0.5F) * 1.2F);
+                if (ember) piece.getPersistentData().putBoolean("bloomCool", true);
             }
-            for (int n = 0; n < 7; n++) { // scraps and ash strewn over the sand around it
-                float wide = 0.5F + random.nextFloat() * 1.1F;
-                chunk(level, high, ground, face,
-                        random.nextBoolean() ? Blocks.MOSS_BLOCK : Blocks.BLACK_CONCRETE_POWDER,
-                        (random.nextFloat() - 0.5F) * 10, 0.33F + random.nextFloat() * 0.03F,
-                        (random.nextFloat() - 0.5F) * 3, wide, 0.08F, wide, 0);
+            for (int n = 0; n < 3; n++) { // moss and ash spread over the sand around it
+                float wide = 0.8F + random.nextFloat() * 1.4F;
+                chunk(level, high, ground, face, moss, (random.nextFloat() - 0.5F) * 9,
+                        0.33F + random.nextFloat() * 0.04F, (random.nextFloat() - 0.5F) * 3.5F, wide, 0.08F, wide, 0);
             }
-            if (i % 2 == 1) { // ribs
-                for (int way : new int[] {-1, 1}) {
+            if (i % 3 == 1) { // ribs
+                for (int side : new int[] {-1, 1}) {
                     chunk(level, high, ground, face, Blocks.BONE_BLOCK,
-                            way * size * 0.5F, size * 0.6F, 0, 0.35F, size * 0.8F, 0.35F, way * 0.5F);
+                            side * size * 0.5F, size * 0.6F, 0, 0.35F, size * 0.8F, 0.35F, side * 0.5F);
                 }
             }
             if (i == 0) { // the open mouth
@@ -376,7 +453,7 @@ class WormGut {
                     double a = tooth * Math.PI / 5;
                     chunk(level, high, ground, face, Blocks.BONE_BLOCK,
                             (float) Math.cos(a) * size * 0.4F, size * 0.4F + (float) Math.sin(a) * size * 0.35F,
-                            1.7F, 0.35F, 1.1F, 0.35F, (float) (a + Math.PI / 2));
+                            2.2F, 0.35F, 1.1F, 0.35F, (float) (a + Math.PI / 2));
                 }
             }
         }
@@ -384,17 +461,93 @@ class WormGut {
     }
 
     // x, y, z: where this piece sits compared with the ground under its length of body
-    private void chunk(ServerLevel level, Vec3 high, double ground, Quaternionf face, Block block,
+    private Entity chunk(ServerLevel level, Vec3 high, double ground, Quaternionf face, Block block,
             float x, float y, float z, float w, float h, float d, float lean) {
         Entity piece = box(level, face, block, x, y, z, w, h, d, lean, 4);
         piece.setPos(high.x, high.y, high.z);
         piece.addTag(REMAINS);
         piece.getPersistentData().putDouble(LAND_AT, ground);
         level.addFreshEntity(piece);
+        return piece;
+    }
+
+    // The sword, standing in the remains until its owner pulls it out
+    private void plant(Sandworm worm, ServerLevel level) {
+        if (sword.isEmpty()) return;
+        Vec3 near = back.subtract(worm.position()).multiply(1, 0, 1);
+        near = near.length() < 1 ? new Vec3(0, 0, -1) : near.normalize();
+        Vec3 spot = worm.position().add(near.scale(4.5));
+        double ground = level.getHeightmapPos(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES,
+                BlockPos.containing(spot)).getY();
+
+        Entity shown = EntityType.ITEM_DISPLAY.create(level);
+        CompoundTag tag = new CompoundTag();
+        tag.put("item", sword.save(level.registryAccess()));
+        Quaternionf down = new Quaternionf().rotationZ((float) Math.toRadians(-135));
+        CompoundTag shape = new CompoundTag();
+        shape.put("translation", floats(0, 0, 0));
+        shape.put("left_rotation", floats(down.x, down.y, down.z, down.w));
+        shape.put("scale", floats(1.8F, 1.8F, 1.8F));
+        shape.put("right_rotation", floats(0, 0, 0, 1));
+        tag.put("transformation", shape);
+        tag.putBoolean("Glowing", true);
+        shown.load(tag);
+        shown.setPos(spot.x, ground + 0.9, spot.z);
+        shown.addTag(SWORD);
+        level.addFreshEntity(shown);
+
+        Entity grip = EntityType.INTERACTION.create(level);
+        CompoundTag size = new CompoundTag();
+        size.putFloat("width", 1.6F);
+        size.putFloat("height", 2.2F);
+        size.putBoolean("response", true);
+        grip.load(size);
+        grip.setPos(spot.x, ground, spot.z);
+        grip.addTag(RELIC);
+        grip.getPersistentData().put("item", sword.save(level.registryAccess()));
+        grip.getPersistentData().putUUID("owner", victim);
+        grip.getPersistentData().putUUID("blade", shown.getUUID());
+        level.addFreshEntity(grip);
+        sword = ItemStack.EMPTY;
+
+        ServerPlayer player = level.getServer().getPlayerList().getPlayer(victim);
+        if (player != null) {
+            player.displayClientMessage(Component.literal(
+                    "\u00a76Your sword is still in the worm. Right-click it to pull it free."), false);
+        }
+    }
+
+    private static void pull(Entity grip, ServerPlayer player) {
+        if (grip.isRemoved()) return;
+        CompoundTag data = grip.getPersistentData();
+        if (!data.getUUID("owner").equals(player.getUUID())) {
+            player.displayClientMessage(Component.literal("It is not your sword."), true);
+            return;
+        }
+        ServerLevel level = player.serverLevel();
+        ItemStack stack = ItemStack.parseOptional(level.registryAccess(), data.getCompound("item"));
+        Entity shown = level.getEntity(data.getUUID("blade"));
+        if (shown != null) shown.discard();
+        grip.discard();
+        if (!stack.isEmpty() && !player.getInventory().add(stack)) player.drop(stack, false);
+        level.sendParticles(ParticleTypes.END_ROD, grip.getX(), grip.getY() + 1, grip.getZ(), 40, 0.2, 0.5, 0.2, 0.12);
+        level.sendParticles(ParticleTypes.LARGE_SMOKE, grip.getX(), grip.getY() + 0.3, grip.getZ(), 20, 0.4, 0.2, 0.4, 0.02);
+        level.playSound(null, grip.blockPosition(), SoundEvents.TRIDENT_RETURN, SoundSource.PLAYERS, 2, 0.8F);
+        level.playSound(null, grip.blockPosition(), SoundEvents.PLAYER_LEVELUP, SoundSource.PLAYERS, 1, 0.7F);
+        player.displayClientMessage(Component.literal("\u00a76You pull your sword free."), true);
+    }
+
+    // The worm vanished before the scene could finish: the sword must not go with it
+    void dropSword(Sandworm worm, ServerLevel level) {
+        if (burn <= 0 || sword.isEmpty()) return;
+        ServerPlayer player = level.getServer().getPlayerList().getPlayer(victim);
+        if (player == null) worm.spawnAtLocation(sword);
+        else if (!player.getInventory().add(sword)) player.drop(sword, false);
+        sword = ItemStack.EMPTY;
     }
 
     private java.util.List<Entity> remains(Sandworm worm, ServerLevel level) {
-        return level.getEntities((Entity) null, worm.getBoundingBox().inflate(40, 40, 40),
+        return level.getEntities((Entity) null, worm.getBoundingBox().inflate(60, 40, 60),
                 e -> e.getTags().contains(REMAINS));
     }
 
@@ -418,43 +571,122 @@ class WormGut {
         }
     }
 
+    // The core's chamber is in the very middle, ringed by eight others. You land in a corner and can
+    // go either way round, but only one way has the door in to the core
     private void build(ServerLevel level) {
         var random = level.getRandom();
-        double angle = random.nextDouble() * Math.PI * 2;
-        core = base.offset((int) Math.round(Math.cos(angle) * 6), 1, (int) Math.round(Math.sin(angle) * 6));
+        int[] ring = {0, 1, 2, 5, 8, 7, 6, 3}; // the outer chambers, going round
+        int first = random.nextInt(4) * 2; // an even place in the ring is a corner
+        int start = ring[first], far = 4;
+        java.util.Set<Integer> doors = new java.util.HashSet<>();
+        int blocked = 3 + random.nextInt(2); // one wall of the ring stays shut, so one way is a dead end
+        for (int step = 0; step < 8; step++) {
+            if (step == blocked) continue;
+            int from = ring[(first + step) % 8], to = ring[(first + step + 1) % 8];
+            doors.add(Math.min(from, to) * 10 + Math.max(from, to));
+        }
+        int gate = ring[(first + (random.nextBoolean() ? 3 : 5)) % 8]; // three rooms along, either way
+        doors.add(Math.min(gate, far) * 10 + Math.max(gate, far));
+        land = base.offset((start % 3 - 1) * CELL, 0, (start / 3 - 1) * CELL);
+        core = base.above();
+        int half = CELL / 2, edge = CELL + half;
         for (int y = 0; y <= 31; y++) {
-            for (int x = -10; x <= 10; x++) {
-                for (int z = -10; z <= 10; z++) {
-                    double d = Math.hypot(x, z);
-                    boolean wall = y <= 6 ? d <= 10 && (y == 0 || y == 6 && d > 2 || d > 9)
-                            : d <= 3.5 && (d > 2 || y == 31);
+            for (int x = -edge; x <= edge; x++) {
+                for (int z = -edge; z <= edge; z++) {
+                    double throat = Math.hypot(base.getX() + x - land.getX(), base.getZ() + z - land.getZ());
+                    boolean wall;
+                    if (y > HIGH) {
+                        wall = throat <= 3.5 && (throat > 2 || y == 31);
+                    } else if (y == 0) {
+                        wall = true;
+                    } else if (y == HIGH) {
+                        wall = throat > 2;
+                    } else {
+                        boolean alongX = Math.abs(x) == half || Math.abs(x) == edge;
+                        boolean alongZ = Math.abs(z) == half || Math.abs(z) == edge;
+                        wall = alongX || alongZ;
+                        if (y <= 4 && alongX != alongZ) { // a doorway through a shared wall
+                            if (alongX && Math.abs(x) == half) {
+                                int row = Math.round(z / (float) CELL) + 1;
+                                int left = row * 3 + (x < 0 ? 0 : 1);
+                                if (Math.abs(z - (row - 1) * CELL) <= 1 && doors.contains(left * 10 + left + 1)) wall = false;
+                            } else if (alongZ && Math.abs(z) == half) {
+                                int column = Math.round(x / (float) CELL) + 1;
+                                int top = (z < 0 ? 0 : 3) + column;
+                                if (Math.abs(x - (column - 1) * CELL) <= 1 && doors.contains(top * 10 + top + 3)) wall = false;
+                            }
+                        }
+                    }
                     if (!wall) continue;
                     Block block = y == 0 ? Blocks.RED_MUSHROOM_BLOCK : Blocks.NETHER_WART_BLOCK;
-                    if (y > 0 && random.nextInt(9) == 0) block = Blocks.OCHRE_FROGLIGHT; // just enough light
+                    if (y > 0 && random.nextInt(11) == 0) block = Blocks.OCHRE_FROGLIGHT; // just enough light
                     put(level, base.offset(x, y, z), block);
                 }
             }
         }
-        for (int i = 0; i < 28; i++) { // folds of flesh to search behind
-            double a = random.nextDouble() * Math.PI * 2, d = 3 + random.nextDouble() * 5;
-            BlockPos at = base.offset((int) (Math.cos(a) * d), 0, (int) (Math.sin(a) * d));
-            if (at.distSqr(core) <= 20) continue;
-            for (int y = 1, h = 1 + random.nextInt(5); y <= h; y++) {
-                put(level, at.above(y), Blocks.NETHER_WART_BLOCK);
+        for (int cell = 0; cell < 9; cell++) { // folds of flesh to look behind, and what was eaten before you
+            if (cell == start || cell == far) continue;
+            BlockPos middle = base.offset((cell % 3 - 1) * CELL, 0, (cell / 3 - 1) * CELL);
+            for (int i = 0; i < 5; i++) {
+                int x = (3 + random.nextInt(4)) * (random.nextBoolean() ? 1 : -1);
+                int z = (3 + random.nextInt(4)) * (random.nextBoolean() ? 1 : -1);
+                boolean bones = i == 4;
+                for (int y = 1, h = bones ? 2 : 2 + random.nextInt(7); y <= h; y++) {
+                    put(level, middle.offset(x, y, z), bones ? Blocks.BONE_BLOCK : Blocks.NETHER_WART_BLOCK);
+                }
             }
         }
-        for (int y = 0; y < 3; y++) put(level, core.above(y), Blocks.BARRIER); // what you click
+        for (int i = 0; i < 16; i++) { // a ring of light in the floor under the core
+            double a = i * Math.PI / 8;
+            level.setBlock(core.offset((int) Math.round(Math.cos(a) * 4), -1, (int) Math.round(Math.sin(a) * 4)),
+                    Blocks.OCHRE_FROGLIGHT.defaultBlockState(), 2 | 16);
+        }
+        for (int y = 0; y < 5; y++) put(level, core.above(y), Blocks.BARRIER); // what you click
         sculpt(level);
+        hang(level);
+    }
+
+    // Thick vines from the ceiling and walls, holding the core up off the floor
+    private void hang(ServerLevel level) {
+        var random = level.getRandom();
+        for (double[] a : ANCHORS) {
+            Vec3 root = new Vec3(a[0], a[1], a[2]);
+            Vec3 grip = new Vec3(Math.signum(a[0]) * 0.5, 2.4 + FLOAT + random.nextDouble() * 0.8,
+                    Math.signum(a[2]) * 0.4);
+            Vec3 sag = root.add(grip).scale(0.5).add(0, -0.9, 0);
+            strand(level, root, sag, 0.35F);
+            strand(level, sag, grip, 0.28F);
+            strand(level, grip, new Vec3(0, 2.6 + FLOAT, 0), 0.22F);
+        }
+    }
+
+    private void strand(ServerLevel level, Vec3 from, Vec3 to, float thick) {
+        Vec3 way = to.subtract(from);
+        float length = (float) way.length();
+        if (length < 0.05F) return;
+        Quaternionf turn = new Quaternionf().rotationTo(0, 1, 0, (float) (way.x / length),
+                (float) (way.y / length), (float) (way.z / length));
+        Vec3 mid = from.add(to).scale(0.5);
+        Vector3f corner = turn.transform(new Vector3f(thick, length, thick).mul(0.5F));
+        Entity display = box(level, new Quaternionf(), ZombieBlocks.ROT_STEM.get(), 0, 0, 0, thick, length, thick, 0, 13);
+        CompoundTag tag = display.saveWithoutId(new CompoundTag());
+        CompoundTag shape = tag.getCompound("transformation");
+        shape.put("translation", floats((float) mid.x - corner.x, (float) mid.y - corner.y, (float) mid.z - corner.z));
+        shape.put("left_rotation", floats(turn.x, turn.y, turn.z, turn.w));
+        tag.put("transformation", shape);
+        display.load(tag);
+        display.setPos(core.getX() + 0.5, core.getY(), core.getZ() + 0.5);
+        display.addTag(SCULPT);
+        level.addFreshEntity(display);
     }
 
     // The core: an insect on a pin, taken over by fungus, with three knobbed stalks bursting out of it
     private void sculpt(ServerLevel level) {
         Quaternionf face = new Quaternionf().rotationY((float) Math.atan2(
-                base.getX() - core.getX(), base.getZ() - core.getZ())); // it looks at the middle
+                land.getX() - core.getX(), land.getZ() - core.getZ()));
         var tan = Blocks.PACKED_MUD;
         var husk = Blocks.STRIPPED_JUNGLE_WOOD;
         var dark = Blocks.BLACKSTONE;
-        part(level, face, Blocks.IRON_BLOCK, 0, 0.8F, 0, 0.14F, 1.6F, 0.14F, 0);
         part(level, face, tan, 0, 2.8F, 0, 1.6F, 1.6F, 1.2F, 0);
         part(level, face, tan, 0, 2.8F, 0, 1.35F, 1.35F, 1.3F, 0.785F);
         part(level, face, Blocks.BROWN_TERRACOTTA, 0, 2.95F, 0.67F, 0.32F, 1.45F, 0.08F, 0);
@@ -493,7 +725,7 @@ class WormGut {
 
     private void part(ServerLevel level, Quaternionf face, Block block, float x, float y, float z,
             float w, float h, float d, float lean) {
-        Entity display = box(level, face, block, x, y, z, w, h, d, lean, 13);
+        Entity display = box(level, face, block, x, y + FLOAT, z, w, h, d, lean, 13);
         display.setPos(core.getX() + 0.5, core.getY(), core.getZ() + 0.5);
         display.addTag(SCULPT);
         level.addFreshEntity(display);
@@ -538,10 +770,10 @@ class WormGut {
 
     private void clear(ServerLevel level) {
         if (core != null) sculpture(level).forEach(Entity::discard);
-        for (BlockPos at : BlockPos.betweenClosed(base.offset(-10, 0, -10), base.offset(10, 31, 10))) {
+        for (BlockPos at : BlockPos.betweenClosed(base.offset(-ACROSS, 0, -ACROSS), base.offset(ACROSS, 31, ACROSS))) {
             var state = level.getBlockState(at);
             if (state.is(Blocks.NETHER_WART_BLOCK) || state.is(Blocks.RED_MUSHROOM_BLOCK)
-                    || state.is(Blocks.OCHRE_FROGLIGHT) || state.is(Blocks.BARRIER)) {
+                    || state.is(Blocks.OCHRE_FROGLIGHT) || state.is(Blocks.BARRIER) || state.is(Blocks.BONE_BLOCK)) {
                 level.setBlock(at, Blocks.AIR.defaultBlockState(), 2 | 16);
             }
         }
@@ -560,6 +792,7 @@ class WormGut {
         tag.putDouble("z", back.z);
         tag.put("sword", sword.saveOptional(level.registryAccess()));
         tag.putInt("burn", burn);
+        tag.put("land", NbtUtils.writeBlockPos(land));
         tag.put("core", NbtUtils.writeBlockPos(core));
         tag.putBoolean("preview", preview);
         return tag;
@@ -572,6 +805,7 @@ class WormGut {
         gut.back = new Vec3(tag.getDouble("x"), tag.getDouble("y"), tag.getDouble("z"));
         gut.sword = ItemStack.parseOptional(level.registryAccess(), tag.getCompound("sword"));
         gut.burn = tag.getInt("burn");
+        gut.land = NbtUtils.readBlockPos(tag, "land").orElse(gut.base);
         gut.core = NbtUtils.readBlockPos(tag, "core").orElse(gut.base);
         gut.preview = tag.getBoolean("preview");
         gut.lost = true;

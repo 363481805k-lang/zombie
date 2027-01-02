@@ -46,6 +46,67 @@ public class ZombieCutsceneClient {
         return Vec3.atBottomCenterOf(scene.center()).add(-ZombieCutscene.BACK, 0, 0);
     }
 
+    static boolean filming() {
+        return scene != null || arena != null;
+    }
+
+    private static int title; // ticks left of the name card
+
+    private static double smooth(double x) {
+        x = Mth.clamp(x, 0, 1);
+        return x * x * (3 - 2 * x);
+    }
+
+    // Black bars, dips to black on the big cuts, and his name as he roars
+    private static void frame(net.neoforged.neoforge.client.event.RenderGuiEvent.Post event) {
+        var g = event.getGuiGraphics();
+        int w = g.guiWidth(), h = g.guiHeight();
+        float partial = event.getPartialTick().getGameTimeDeltaPartialTick(false);
+        if (filming()) {
+            double in = scene != null
+                    ? Math.min(smooth((time + partial) / 12), smooth((ZombieCutscene.END - time - partial) / 10))
+                    : Math.min(smooth((arenaTime + partial) / 15),
+                            smooth((ZombieBoss.INTRO_END - arenaTime - partial) / 10));
+            int bar = (int) (h * 0.12 * in);
+            g.fill(0, 0, w, bar, 0xFF000000);
+            g.fill(0, h - bar, w, h, 0xFF000000);
+        }
+        if (scene != null) {
+            float now = time + partial;
+            double dark = 1 - smooth(now / 15);
+            for (int cut : new int[] {ZombieCutscene.OVERVIEW, ZombieCutscene.WIDE, ZombieCutscene.DIG}) {
+                dark = Math.max(dark, 1 - Math.abs(now - cut) / 5);
+            }
+            if (dark > 0) g.fill(0, 0, w, h, (int) (255 * Math.min(1, dark)) << 24);
+        }
+        if (title > 0) {
+            float left = title - partial;
+            int alpha = (int) (255 * Math.min(smooth((60 - left) / 8), smooth(left / 12)));
+            if (alpha < 8) return;
+            var font = Minecraft.getInstance().font;
+            g.pose().pushPose();
+            g.pose().translate(w / 2F, h * 0.68F, 0);
+            g.pose().scale(3, 3, 1);
+            g.drawCenteredString(font, "THE OVERGROWTH", 0, 0, alpha << 24 | 0xC8E070);
+            g.pose().popPose();
+            g.drawCenteredString(font, "It has been waiting", w / 2, (int) (h * 0.68F) + 32, alpha << 24 | 0xE0E0E0);
+        }
+    }
+
+    // A longer lens for the close shots
+    private static void lens(net.neoforged.neoforge.client.event.ViewportEvent.ComputeFov event) {
+        if (scene == null) return;
+        float now = time + (float) event.getPartialTick();
+        double zoom = 1;
+        if (now >= ZombieCutscene.OVERVIEW && now < ZombieCutscene.WIDE) zoom = 0.8;
+        else if (now >= ZombieCutscene.DIG && now < ZombieCutscene.DIG + 34) zoom = 0.72;
+        else if (now >= ZombieCutscene.RISEN - 4) {
+            zoom = 0.9 - 0.3 * smooth((now - ZombieCutscene.RISEN + 4) / 10)
+                    + 0.4 * smooth((now - ZombieCutscene.RISEN - 6) / 5);
+        }
+        event.setFOV(event.getFOV() * zoom);
+    }
+
     static int time() {
         return time;
     }
@@ -61,6 +122,7 @@ public class ZombieCutsceneClient {
         int roar = ZombieCutscene.RISEN + 6;
         if (time >= roar && time < roar + 14) ZombieBossAnimation.shake(2.2F);
         if (time == roar) {
+            title = 60;
             var random = mc.level.random;
             for (int i = 0; i < 260; i++) {
                 double a = random.nextDouble() * Math.PI * 2, speed = 0.2 + random.nextDouble() * 0.5;
@@ -72,6 +134,11 @@ public class ZombieCutsceneClient {
     }
 
     static void init() {
+        NeoForge.EVENT_BUS.addListener(ZombieCutsceneClient::frame);
+        NeoForge.EVENT_BUS.addListener(ZombieCutsceneClient::lens);
+        NeoForge.EVENT_BUS.addListener((ClientTickEvent.Post event) -> {
+            if (title > 0 && !Minecraft.getInstance().isPaused()) title--;
+        });
         NeoForge.EVENT_BUS.addListener(ZombieCutsceneClient::musicTick);
         NeoForge.EVENT_BUS.addListener(ZombieCutsceneClient::tick);
         NeoForge.EVENT_BUS.addListener(ZombieCutsceneClient::input);
@@ -93,6 +160,7 @@ public class ZombieCutsceneClient {
             oldCameraType = mc.options.getCameraType();
         }
         stopMusic();
+        title = 0;
         fight = payload;
         musicTime = 0;
         scene = payload;
@@ -185,7 +253,7 @@ public class ZombieCutsceneClient {
                 double t = (time - ZombieCutscene.DIG) / 34.0;
                 aim(spot.add(7 - t * 1.5, 0.7, 3.5 - t), spot.add(0, 1.6 + t, 0), time == ZombieCutscene.DIG);
             } else if (time < face) { // circle him and tilt up as he climbs
-                float t = (time - hands) / (float) (face - hands);
+                float t = (float) smooth((time - hands) / (float) (face - hands));
                 double angle = Math.toRadians(-55 + 110 * t);
                 double bossY = titan != null ? titan.getY() : middle.y - ZombieCutscene.DEPTH * (1 - t);
                 aim(spot.add(Math.cos(angle) * 14, 1.2 + 4 * t, Math.sin(angle) * 14),
@@ -210,7 +278,7 @@ public class ZombieCutsceneClient {
         if (time < behind) {
             aim(new Vec3(lead - 3, y + 0.4, z + 1.8), new Vec3(lead + 0.3, y + 0.8, z), time == 1);
         } else if (time < front) { // rising to show what they are walking into
-            double t = (time - behind) / (double) (front - behind);
+            double t = smooth((time - behind) / (double) (front - behind));
             aim(new Vec3(rear + 3.5, y + 1.8 + 1.4 * t, z), new Vec3(lead - 12, y + 1.5, z), time == behind);
         } else { // backing away in front of them
             double t = (time - front) / (double) (ZombieCutscene.OVERVIEW - front);
