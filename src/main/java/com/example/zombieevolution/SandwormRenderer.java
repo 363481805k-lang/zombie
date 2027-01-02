@@ -313,6 +313,66 @@ class SandwormRenderer extends EntityRenderer<Sandworm> {
         pose.popPose();
     }
 
+    // ---- the head and what grows on the hide ----
+
+    // The toothed blossom on the end of the neck; +y is forward, open is how far the petals spread, in degrees
+    private void head(float open) {
+        box(HIDE, 0, 0.3F, 0, 3.5F, 1.4F, 3.5F);
+        box(VINE, 0, 0.85F, 0, 3.75F, 0.35F, 3.75F);
+        box(MOUTH, 0, 1.05F, 0, 3.0F, 0.15F, 3.0F);
+        box(THROAT, 0, 1.15F, 0, 1.7F, 0.1F, 1.7F);
+        for (int i = 0; i < 16; i++) { // two rings of teeth, leaning in
+            pose.pushPose();
+            pose.mulPose(Axis.YP.rotationDegrees(i * 22.5F));
+            thorn(0, 1.05F, 1.35F, -18, 0.9F);
+            if (i % 2 == 0) thorn(0, 1.1F, 0.8F, -30, 0.55F);
+            pose.popPose();
+        }
+        for (int i = 0; i < 6; i++) { // petals, hinged at the rim
+            pose.pushPose();
+            pose.mulPose(Axis.YP.rotationDegrees(i * 60));
+            pose.translate(0, 0.9F, 1.7F);
+            pose.mulPose(Axis.XP.rotationDegrees(open - 20));
+            box(PETAL, 0, 1.0F, 0, 1.8F, 2.0F, 0.3F);
+            box(BLOOM_IN, 0, 0.95F, -0.17F, 1.2F, 1.7F, 0.08F);
+            box(BLOOM_EDGE, 0, 2.25F, 0, 1.2F, 0.7F, 0.24F);
+            thorn(0, 2.5F, 0, 0, 0.8F);
+            pose.popPose();
+        }
+    }
+
+    // Swaying stalks with glowing tips, set round the back of the head
+    private void crown(float age) {
+        for (int i = 0; i < 9; i++) {
+            float sway = Mth.sin(age * 0.12F + i * 1.3F) * 0.2F;
+            pose.pushPose();
+            pose.mulPose(Axis.YP.rotationDegrees(i * 40));
+            line(STALK, 0, 0.2F, 1.6F, sway, -0.2F, 2.6F, 0.25F);
+            line(STALK, sway, -0.2F, 2.6F, sway * 2, 0.4F, 3.1F, 0.18F);
+            box(CLUB, sway * 2, 0.5F, 3.15F, 0.5F, 0.5F, 0.5F);
+            glow(YELLOW, sway * 2, 0.8F, 3.15F, 0.18F, 0.18F, 0.18F);
+            pose.popPose();
+        }
+    }
+
+    // Barbs and little blooms along the back (-z) of one body segment
+    private void growths(int i, float width, float length, float age) {
+        float back = -width * 0.5F;
+        if (i % 3 == 0) {
+            float pulse = 1 + 0.1F * Mth.sin(age * 0.15F + i);
+            box(VINE, 0, 0, back, width * 0.3F, length * 0.5F, 0.2F);
+            box(BLOOM, 0, 0, back - 0.15F, 0.8F * pulse, 0.35F * pulse, 0.2F);
+            box(BLOOM, 0, 0, back - 0.16F, 0.35F * pulse, 0.8F * pulse, 0.2F);
+            glow(YELLOW, 0, 0, back - 0.3F, 0.25F, 0.25F, 0.15F);
+        } else {
+            thorn(0, 0, back, -90, 0.7F + (i % 2) * 0.3F);
+        }
+        for (int side = -1; side <= 1; side += 2) { // small nubs down the flanks
+            box(STALK, side * width * 0.5F, 0, 0, 0.25F, length * 0.4F, 0.25F);
+            box(CLUB, side * width * 0.57F, length * 0.2F, 0, 0.25F, 0.25F, 0.25F);
+        }
+    }
+
     // ---- attack models ----
 
     private void effects(Sandworm worm, int state, float t, float age) {
