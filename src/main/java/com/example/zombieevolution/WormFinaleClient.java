@@ -31,9 +31,12 @@ class WormFinaleClient {
     private static int time;
     private static Vec3 spot, mouth, view;
     private static boolean listening;
+    private static final int STEP = 20, DROP = 40, LAST = 240; // the swallow: you fall from DROP to LAST
+    private static final int NEEDED = 25;
+    private static int presses;
     private static final int WALK = 210, DRAW = 270; // setting off for the treasure, drawing the pickaxe
     private static net.minecraft.client.player.RemotePlayer actor;
-    private static final int TYPE = 10, BREAK = 130, EAT_END = 170; // the music is cut from TYPE to BREAK, over the swallow
+    private static final int TYPE = 10, BREAK = 130, EAT_END = 270; // the music is cut from TYPE to BREAK, over the swallow
     private static SoundInstance music;
     private static boolean walking; // the walking track is on
     private static Vec3 walkingTo;
@@ -43,6 +46,16 @@ class WormFinaleClient {
         if (mc.level == null || mc.player == null) return;
         if (!listening) {
             listening = true;
+            NeoForge.EVENT_BUS.addListener((net.neoforged.neoforge.client.event.InputEvent.Key e) -> {
+                Minecraft now = Minecraft.getInstance();
+                if (scene == null || !scene.eat() || now.screen != null || e.getAction() != 1 // 1: a fresh press
+                        || !now.options.keyJump.matches(e.getKey(), e.getScanCode())
+                        || time < DROP || time >= LAST || presses >= NEEDED) return;
+                if (++presses == NEEDED) {
+                    net.neoforged.neoforge.network.PacketDistributor.sendToServer(new Sandworm.Mash());
+                    play(SoundEvents.PLAYER_LEVELUP, 1);
+                }
+            });
             NeoForge.EVENT_BUS.addListener(WormFinaleClient::tick);
             NeoForge.EVENT_BUS.addListener(WormFinaleClient::render);
             NeoForge.EVENT_BUS.addListener(WormFinaleClient::bars);
@@ -81,8 +94,9 @@ class WormFinaleClient {
         scene = next;
         oldView = mc.options.getCameraType();
         time = 0;
+        presses = 0;
         spot = Vec3.atBottomCenterOf(next.spot());
-        mouth = spot.add(0, -5.5, 0);
+        mouth = spot.add(0, -23, 0); // down at the bottom of the pit
         Vec3 away = mc.player.position().subtract(spot).multiply(1, 0, 1);
         view = away.length() < 1 ? new Vec3(0, 0, 1) : away.normalize();
         if (next.eat()) summonActor(mc, 5.5);
@@ -135,7 +149,7 @@ class WormFinaleClient {
             }
             // up until the mouth (7.5 above the head point) is just under the hole, then back down
             double open = mouth.y - spot.y - worm.showPath.at(REACH)[1] - 1.1 * SandwormRenderer.SIZE;
-            double gone = Mth.clamp((20 - time) / 20.0, 0, 1) + Mth.clamp((time - 110) / 30.0, 0, 1);
+            double gone = Mth.clamp((20 - time) / 20.0, 0, 1) + Mth.clamp((time - 250) / 20.0, 0, 1);
             if (worm != null) place(open - 60 * gone);
             if (time % 6 == 0 && time < 100) {
                 play(SoundEvents.SAND_BREAK, 0.5F);
@@ -147,8 +161,12 @@ class WormFinaleClient {
             mc.options.setCameraType(CameraType.FIRST_PERSON);
             Vec3 side = new Vec3(-view.z, 0, view.x);
             double p = smooth(time / (double) EAT_END);
-            aim(spot.add(view.scale(7 + 4 * p)).add(side.scale(10 - 2 * p)).add(0, 5 + 7 * p, 0),
-                    spot.add(view.scale(2)).add(0, -1, 0), time == 1);
+            if (time < DROP || actor == null) {
+                aim(spot.add(view.scale(7 + 4 * p)).add(side.scale(10 - 2 * p)).add(0, 5 + 7 * p, 0),
+                        spot.add(view.scale(2)).add(0, -1, 0), time == 1);
+            } else { // over the edge, watching you go down
+                aim(spot.add(view.scale(9)).add(side.scale(3)).add(0, 12, 0), actor.position(), false);
+            }
         }
     }
 
@@ -261,7 +279,11 @@ class WormFinaleClient {
             @Override
             public void tick() {
                 tickCount++;
-                boolean acting = scene != null && !scene.eat();
+                if (scene != null && scene.eat()) {
+                    fall(this);
+                    return;
+                }
+                boolean acting = scene != null;
                 double p = acting ? Mth.clamp((time - WALK) / (double) (DRAW - WALK), 0, 1) : 1;
                 Vec3 at = Sandworm.floor(level(), spot.add(view.scale(from + (5.5 - from) * p)));
                 setPos(at.x, at.y, at.z);
@@ -288,6 +310,37 @@ class WormFinaleClient {
         actor.setYRot(facing);
         actor.yRotO = actor.yBodyRot = actor.yBodyRotO = actor.yHeadRot = actor.yHeadRotO = facing;
         mc.level.addEntity(actor);
+    }
+
+    // Steps up to the pile with the pick raised, then the sand goes and you drop into the mouth
+    private static void fall(net.minecraft.client.player.RemotePlayer body) {
+        Vec3 edge = spot.add(view.scale(3.5));
+        if (time < DROP) {
+            double p = smooth(time / (double) STEP);
+            Vec3 at = spot.add(view.scale(5.5 - 2 * p));
+            body.setPos(at.x, spot.y, at.z);
+            body.walkAnimation.update(time < STEP ? 0.6F : 0, 0.4F);
+            body.setXRot(35);
+            return;
+        }
+        // sinking slowly while you fight it: every press drags you up a little
+        double q = Mth.clamp((time - DROP) / (double) (LAST - DROP), 0, 1);
+        Vec3 at = edge.lerp(mouth.add(0, 6, 0), q).add(0, presses * 0.25, 0);
+        if (time >= LAST) { // out you climb, or down you go
+            double end = smooth((time - LAST) / 20.0);
+            Vec3 to = presses >= NEEDED ? spot.add(view.scale(19)) : mouth;
+            at = at.lerp(to, end);
+            if (end >= 1 && presses < NEEDED) body.discard();
+        }
+        body.setPos(at.x, at.y, at.z);
+        body.walkAnimation.update(1.5F, 1); // arms and legs flailing
+        body.oAttackAnim = body.attackAnim;
+        body.attackAnim = (time % 8) / 8F;
+        float turn = body.getYRot() + 14; // tumbling round
+        body.setYRot(turn);
+        body.yBodyRot = body.yHeadRot = turn;
+        body.setXRot(-40);
+        if (time == DROP) play(SoundEvents.PLAYER_HURT, 0.8F);
     }
 
     private static double smooth(double x) {
@@ -325,6 +378,20 @@ class WormFinaleClient {
             }
         }
         if (dark > 0) g.fill(0, 0, w, h, (int) (255 * Math.min(1, dark)) << 24);
+        if (scene.eat() && time >= DROP) {
+            var font = Minecraft.getInstance().font;
+            String big = presses >= NEEDED ? "\u00a7aYOU BROKE FREE!"
+                    : time >= LAST ? "\u00a7cSWALLOWED!" : "\u00a7eSPAM SPACE!";
+            g.pose().pushPose();
+            g.pose().translate(w / 2F, h * 0.68F, 0);
+            g.pose().scale(2, 2, 1);
+            g.drawCenteredString(font, big, 0, 0, 0xFFFFFFFF);
+            g.pose().popPose();
+            if (time < LAST && presses < NEEDED) {
+                g.drawCenteredString(font, presses + " / " + NEEDED + "    " + (LAST - time + 19) / 20 + "s",
+                        w / 2, (int) (h * 0.68F) + 22, 0xFFFFFFFF);
+            }
+        }
     }
 
     // Every block takes FALL ticks from letting go to the middle of the mouth. Treasure goes first
@@ -339,9 +406,9 @@ class WormFinaleClient {
         for (int i = 0; i < scene.at().size(); i++) {
             BlockPos at = BlockPos.of(scene.at().get(i));
             Vec3 home = Vec3.atCenterOf(at);
-            // the treasure lets go at 20, sand after it has been swallowed, from the middle outwards
-            double wait = at.getY() >= scene.spot().getY() ? 20
-                    : 50 + Math.hypot(home.x - spot.x, home.z - spot.z) * 5 + (scene.spot().getY() - at.getY()) * 4;
+            // 15,000 blocks is too many to draw: the treasure, the top layer and one in six below
+            if (at.getY() < scene.spot().getY() - 1 && i % 6 != 0) continue;
+            double wait = DROP;
             double p = Math.max(0, (now - wait) / Sandworm.FALL);
             if (p >= 1) continue;
             Vec3 here = home.lerp(mouth, p * p).add(0, Math.sin(p * Math.PI) * 2, 0);
