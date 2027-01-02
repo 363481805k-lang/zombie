@@ -1,3 +1,4 @@
+
 name: Build mod
 on: [push, workflow_dispatch]
 jobs:
@@ -5,6 +6,33 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+ 
+      # Works whether the files are at the top of the repository, inside a folder, or still zipped
+      - name: Find the project
+        id: find
+        shell: bash
+        run: |
+          if [ ! -f build.gradle ]; then
+            zip=$(ls *.zip 2>/dev/null | sort -V | tail -n 1)
+            if [ -n "$zip" ]; then unzip -q -o "$zip" -d _unzipped; fi
+          fi
+          if [ -f build.gradle ]; then
+            dir=.
+          else
+            found=$(find . -name build.gradle -not -path './.git/*' | sort -V | tail -n 1)
+            if [ -z "$found" ]; then
+              echo "::error::No build.gradle found. Upload the files from the mod zip to this repository."
+              exit 1
+            fi
+            dir=$(dirname "$found")
+          fi
+          # files removed from newer versions, which uploading over an old copy leaves behind
+          cd "$dir"
+          src=src/main/java/com/example/zombieevolution
+          rm -rf "$src/mixin" "$src/ZombieLands.java" "$src/ZombieLandmarks.java" src/main/resources/zombieevolution.mixins.json
+          cd "$GITHUB_WORKSPACE"
+          echo "dir=$dir" >> "$GITHUB_OUTPUT"
+ 
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -12,9 +40,34 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: 8.10.2
-      - run: gradle build
+ 
+      - name: Build the jar
+        shell: bash
+        working-directory: ${{ steps.find.outputs.dir }}
+        run: gradle build --stacktrace 2>&1 | tee "$GITHUB_WORKSPACE/build.log"
+ 
+      # Puts the reason on the run's front page, ready to copy
+      - name: Show what went wrong
+        if: failure()
+        shell: bash
+        run: |
+          [ -f build.log ] || exit 0
+          {
+            echo "## Build errors"
+            echo '```'
+            grep -E -A4 "error:|What went wrong|Could not" build.log | head -n 150
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+ 
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: build-log
+          path: build.log
+          if-no-files-found: ignore
+ 
       - uses: actions/upload-artifact@v4
         with:
           name: zombie-evolution-jar
-          path: build/libs/*.jar
-          
+          path: ${{ steps.find.outputs.dir }}/build/libs/*.jar
+          if-no-files-found: error
